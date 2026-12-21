@@ -1028,6 +1028,15 @@ config DRM_PANEL_SAMSUNG_AMS592YP01
 	  This panel uses four MIPI DSI data lanes and VESA DSC 1.1
 	  compression, with brightness controlled through DCS.
 
+config DRM_PANEL_SAMSUNG_EA8076
+	tristate "Samsung EA8076 AMOLED panel (Xiaomi Mi 9)"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	help
+	  Say Y here if you want to enable support for Samsung EA8076
+	  AMOLED panel found in Xiaomi Mi 9.
+
 config DRM_PANEL_SAMSUNG_AMS639RQ08
 	tristate "Samsung AMS639RQ08 panel"
 	depends on OF
