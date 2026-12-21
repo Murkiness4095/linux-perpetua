@@ -1119,6 +1119,7 @@ properties:
               - qcom,sm8150-mtp
               - sony,bahamut-generic
               - sony,griffin-generic
+              - xiaomi,cepheus
           - const: qcom,sm8150
 
       - items:
