@@ -1,0 +1,43 @@
+# Findings of dt-validate that this device accepts for now; devices/check
+# fails on any other. Written by devices/check --record-dt-schema.
+/soc@0/display-subsystem@ae00000/dsi@ae94000/panel@0: failed to match any schema with compatible: ['samsung,ea8076']
+/soc@0/geniqup@8c0000/i2c@890000/idtp9220@3b: failed to match any schema with compatible: ['idt,p9220']
+/soc@0/geniqup@cc0000/i2c@c80000/touchscreen@49: failed to match any schema with compatible: ['st,fts']
+chosen: 'fdt-handoff' does not match any of the regexes: '^framebuffer', '^pinctrl-[0-9]+$'
+gpio@c000 (qcom,pm8150-gpio): 'vol-up-active' does not match any of the regexes: '-hog(-[0-9]+)?$', '-state$', '^pinctrl-[0-9]+$'
+gpio@c000 (qcom,pm8150b-gpio): 'vdd-boost-en-pin' does not match any of the regexes: '-hog(-[0-9]+)?$', '-state$', '^pinctrl-[0-9]+$'
+gpio_keys (gpio-keys): 'ai_key', 'vol_up' do not match any of the regexes: '^(button|event|key|switch|(button|event|key|switch)-[a-z0-9-]+|[a-z0-9-]+-(button|event|key|switch))$', '^pinctrl-[0-9]+$'
+idtp9220@3b (idt,p9220): idt,enable: b'\x00\x00\x009\x00\x00\x00h\x00\x00\x00\x00' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+idtp9220@3b (idt,p9220): idt,irq: b'\x00\x00\x009\x00\x00\x00Z\x00\x00\x00\x00' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+idtp9220@3b (idt,p9220): idt,wpc-det: b'\x00\x00\x00:\x00\x00\x00\x07\x00\x00\x00\x00' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+phy@ae94400 (qcom,dsi-phy-7nm-8150): Unevaluated properties are not allowed ('vdda-phy-supply', 'vdda-pll-supply' were unexpected)
+pinctrl@3100000 (qcom,sm8150-pinctrl): Unevaluated properties are not allowed ('ai-key-pin-active' was unexpected)
+pinctrl@3100000 (qcom,sm8150-pinctrl): idt-int-active-state: 'oneOf' conditional failed, one must be fixed:
+pinctrl@3100000 (qcom,sm8150-pinctrl): idt-int-suspend-state: 'oneOf' conditional failed, one must be fixed:
+pinctrl@3100000 (qcom,sm8150-pinctrl): touch-int-default-state: 'oneOf' conditional failed, one must be fixed:
+pinctrl@3100000 (qcom,sm8150-pinctrl): touch-int-sleep-state: 'oneOf' conditional failed, one must be fixed:
+pm8150l-rpmh-regulators (qcom,pm8150l-rpmh-regulators): ldo6: 'regulator-allowed-modes' is a dependency of 'regulator-allow-set-load'
+pm8150l-rpmh-regulators (qcom,pm8150l-rpmh-regulators): ldo9: 'regulator-allowed-modes' is a dependency of 'regulator-allow-set-load'
+pmic-glink (qcom,pmic-glink): compatible: 'oneOf' conditional failed, one must be fixed:
+pmic@0 (qcom,pm8150): gpio@c000: 'vol-up-active' does not match any of the regexes: '-hog(-[0-9]+)?$', '-state$', '^pinctrl-[0-9]+$'
+pmic@0 (qcom,pm8150): pon@800: False schema does not allow [32]
+pmic@0 (qcom,pm8150): pon@800: False schema does not allow [33]
+pmic@0 (qcom,pm8150): pon@800: False schema does not allow [3]
+pmic@2 (qcom,pm8150b): gpio@c000: 'vdd-boost-en-pin' does not match any of the regexes: '-hog(-[0-9]+)?$', '-state$', '^pinctrl-[0-9]+$'
+pmic@2 (qcom,pm8150b): typec@1500: 'vdd-pdphy-supply' is a required property
+pon@800 (qcom,pm8998-pon): False schema does not allow [32]
+pon@800 (qcom,pm8998-pon): False schema does not allow [33]
+pon@800 (qcom,pm8998-pon): False schema does not allow [3]
+remoteproc@17300000 (qcom,sm8150-adsp-pas): Unevaluated properties are not allowed ('glink-edge' was unexpected)
+remoteproc@17300000 (qcom,sm8150-adsp-pas): glink-edge: 'pmic-rtr', 'qrtr' do not match any of the regexes: '^pinctrl-[0-9]+$'
+remoteproc@17300000 (qcom,sm8150-adsp-pas): glink-edge: Unevaluated properties are not allowed ('pmic-rtr', 'qrtr' were unexpected)
+remoteproc@4080000 (qcom,sm8150-mpss-pas): Unevaluated properties are not allowed ('glink-edge' was unexpected)
+remoteproc@4080000 (qcom,sm8150-mpss-pas): glink-edge: 'qrtr' does not match any of the regexes: '^pinctrl-[0-9]+$'
+remoteproc@4080000 (qcom,sm8150-mpss-pas): glink-edge: Unevaluated properties are not allowed ('qrtr' was unexpected)
+rsc@18200000 (qcom,rpmh-rsc): 'pm8150-rpmh-regulators', 'pm8150l-rpmh-regulators' do not match any of the regexes: '^pinctrl-[0-9]+$', '^regulators(-[0-9])?$'
+touchscreen@49 (st,fts): fts,irq-flags: b'\x00\x00 \x08' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+touchscreen@49 (st,fts): fts,regulator_avdd: b'avdd\x00' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+touchscreen@49 (st,fts): fts,regulator_vdd: b'vdd\x00' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+touchscreen@49 (st,fts): fts,x-max: b'\x00\x00\x048' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+touchscreen@49 (st,fts): fts,y-max: b'\x00\x00\t$' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+typec@1500 (qcom,pm8150b-typec): 'vdd-pdphy-supply' is a required property
