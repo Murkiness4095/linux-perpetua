@@ -885,6 +885,7 @@
 
 	bluetooth {
 		compatible = "qcom,wcn3990-bt";
+		firmware-name = "crnv21.bin", "crbtfw21.tlv";
 
 		local-bd-address = [39 90 21 74 07 00];
 		vddio-supply = <&vreg_l1a_0p75>;
