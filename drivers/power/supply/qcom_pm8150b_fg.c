@@ -35,6 +35,7 @@ static int pm8150b_fg_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
 		reg = PM8150B_FG_VOLTAGE;
 		break;
+	case POWER_SUPPLY_PROP_STATUS:
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
 		reg = PM8150B_FG_CURRENT;
 		break;
@@ -55,14 +56,24 @@ static int pm8150b_fg_get_property(struct power_supply *psy,
 	} else if (prop == POWER_SUPPLY_PROP_VOLTAGE_NOW) {
 		val->intval = div_u64((u64)get_unaligned_le16(raw) * 122070, 1000);
 	} else {
-		/* Positive current denotes charging in the power supply API. */
-		val->intval = -div_s64((s64)(s16)get_unaligned_le16(raw) * 488281, 1000);
+		/* The gauge reports negative raw current while charging. */
+		int current_ua = -div_s64((s64)(s16)get_unaligned_le16(raw) * 488281, 1000);
+
+		if (prop == POWER_SUPPLY_PROP_CURRENT_NOW)
+			val->intval = current_ua;
+		else if (current_ua > 0)
+			val->intval = POWER_SUPPLY_STATUS_CHARGING;
+		else if (current_ua < 0)
+			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
+		else
+			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
 	}
 
 	return 0;
 }
 
 static const enum power_supply_property pm8150b_fg_properties[] = {
+	POWER_SUPPLY_PROP_STATUS,
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
 	POWER_SUPPLY_PROP_CURRENT_NOW,

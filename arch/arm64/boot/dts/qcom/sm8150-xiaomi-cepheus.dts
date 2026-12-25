@@ -11,6 +11,7 @@
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+#include <dt-bindings/usb/pd.h>
 #include "sm8150.dtsi"
 #include "pm8150.dtsi"
 #include "pm8150b.dtsi"
@@ -605,14 +606,31 @@
 
 &pm8150b_typec {
 	status = "okay";
-	vdd-vbus-supply = <&pm8150b_vbus>;
+	vdd-pdphy-supply = <&vreg_l2a_3p1>;
 
 	connector {
 		compatible = "usb-c-connector";
+		vbus-supply = <&pm8150b_vbus>;
 		power-role = "dual";
 		data-role = "dual";
 		try-power-role = "sink";
+		source-pdos = <PDO_FIXED(5000, 500, PDO_FIXED_DUAL_ROLE |
+					PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
+		sink-pdos = <PDO_FIXED(5000, 2000, PDO_FIXED_DUAL_ROLE |
+				      PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)
+			     PDO_FIXED(9000, 2000, 0)>;
+		op-sink-microwatt = <10000000>;
+
+		port {
+			cepheus_usb_c_hs: endpoint {
+				remote-endpoint = <&usb_1_dwc3_hs>;
+			};
+		};
 	};
+};
+
+&usb_1_dwc3_hs {
+	remote-endpoint = <&cepheus_usb_c_hs>;
 };
 
 &usb_1_hsphy {
