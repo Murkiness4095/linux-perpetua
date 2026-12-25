@@ -7,6 +7,7 @@
 #include <linux/completion.h>
 #include <linux/device.h>
 #include <linux/debugfs.h>
+#include <linux/firmware.h>
 #include <linux/idr.h>
 #include <linux/kernel.h>
 #include <linux/of.h>
@@ -859,6 +860,29 @@ err_setup_msa:
 	ath10k_qmi_remove_msa_permission(qmi);
 }
 
+static int ath10k_qmi_fetch_cepheus_board_file(struct ath10k *ar)
+{
+	const struct firmware *board;
+	int ret;
+
+	ret = request_firmware_direct(&board, "mpss/bdwlan.bin", ar->dev);
+	if (ret)
+		return ret;
+
+	if (board->size != WCN3990_BOARD_DATA_SZ) {
+		release_firmware(board);
+		return -EINVAL;
+	}
+
+	ath10k_core_free_board_files(ar);
+	ar->normal_mode_fw.board = board;
+	ar->normal_mode_fw.board_data = board->data;
+	ar->normal_mode_fw.board_len = board->size;
+	ath10k_info(ar, "using Cepheus modem board data\n");
+
+	return 0;
+}
+
 static int ath10k_qmi_fetch_board_file(struct ath10k_qmi *qmi)
 {
 	struct ath10k *ar = qmi->ar;
@@ -869,6 +893,17 @@ static int ath10k_qmi_fetch_board_file(struct ath10k_qmi *qmi)
 	ar->id.qmi_board_id = qmi->board_info.board_id;
 	ar->id.qmi_chip_id = qmi->chip_info.chip_id;
 	ar->hw_params.fw.dir = WCN3990_HW_1_0_FW_DIR;
+
+	/* Cepheus board ID 0xff uses the unsuffixed modem board file. */
+	if (ar->id.qmi_board_id == 0xff &&
+	    of_machine_is_compatible("xiaomi,cepheus")) {
+		ret = ath10k_qmi_fetch_cepheus_board_file(ar);
+		if (!ret)
+			return 0;
+
+		ath10k_warn(ar, "cannot use Cepheus modem board data: %d; using firmware database\n",
+			    ret);
+	}
 
 	ret = ath10k_core_check_dt(ar);
 	if (ret)
