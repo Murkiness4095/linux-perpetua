@@ -976,12 +976,11 @@
 	};
 };
 
-/*
- * Audio is not imported yet. The sound card needs the QDSP6, APR and WCD9340
- * drivers, which this tree does not have for SM8150 yet, and the charger and
- * fuel gauge of pm8150b are not in this tree either. They come back when the
- * drivers do.
- */
+&pm8150b_fg {
+	monitored-battery = <&battery>;
+	status = "okay";
+};
+
 &tlmm {
 	qup_i2c4_default: qup-i2c4-default-state {
 		pins = "gpio51", "gpio52";

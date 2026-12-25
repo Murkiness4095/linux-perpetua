@@ -208,6 +208,13 @@ config BATTERY_PMU
 	  Say Y here to expose battery information on Apple machines
 	  through the generic battery class.
 
+config BATTERY_QCOM_PM8150B_FG
+	tristate "Qualcomm PM8150B fuel gauge"
+	depends on MFD_SPMI_PMIC
+	help
+	  Read battery state of charge, voltage and current from the
+	  PM8150B without changing charger settings.
+
 config BATTERY_QCOM_BATTMGR
 	tristate "Qualcomm PMIC GLINK battery manager support"
 	depends on QCOM_PMIC_GLINK
