@@ -844,6 +844,11 @@
 	};
 };
 
+&ipa {
+	firmware-name = "qcom/sm8150/xiaomi/cepheus/ipa_fws.mbn";
+	status = "okay";
+};
+
 &remoteproc_slpi {
 	firmware-name = "qcom/sm8150/xiaomi/cepheus/slpi.mbn";
 	status = "okay";
