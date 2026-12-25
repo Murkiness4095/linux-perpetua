@@ -5,9 +5,9 @@
 Usage: devices/check [--record-dt-schema] DEVICE OBJDIR [BASE]
 
 OBJDIR is the device's object directory, configured with devices/config and
-built (at least the dtbs; the Image too for the built-in tree check). With
-BASE, also checks the code that the commits BASE..HEAD add for the patterns
-that devices/README rules out. Run it from the top of the source tree.
+built (the device DTB and, for UEFI, the Image). With BASE, also checks code
+added by the commits BASE..HEAD for patterns that devices/README rules out.
+Run it from the top of the source tree.
 Prints every check and exits 1 when any fails.
 
 With dt-schema installed, the device tree is validated against the
@@ -33,10 +33,10 @@ def check(ok, what, why=''):
 
 def registry(device):
     """The variables of devices/DEVICE/device, as the shell sees them."""
-    out = subprocess.run(['sh', '-c', '. "$1"; printf "%s\\n" "$name" "$vendor" "$soc" "$boot"',
+    out = subprocess.run(['sh', '-c', '. "$1"; printf "%s\\n" "$name" "$vendor" "$soc" "$boot" "${dtb-}"',
                           'sh', f'./devices/{device}/device'],
                          capture_output=True, text=True, check=True).stdout.split('\n')
-    return dict(zip(['name', 'vendor', 'soc', 'boot'], out))
+    return dict(zip(['name', 'vendor', 'soc', 'boot', 'dtb'], out))
 
 
 def fragment(path):
@@ -94,6 +94,17 @@ def decompile(dtb, objdir):
         sys.exit('devices/check: no dtc in OBJDIR/scripts/dtc or on PATH')
     return parse_dts(subprocess.run([dtc, '-q', '-I', 'dtb', '-O', 'dts', dtb], check=True,
                                     capture_output=True, text=True).stdout)
+
+
+def is_arm64_efi(image):
+    with image.open('rb') as f:
+        dos = f.read(64)
+        if len(dos) != 64 or not dos.startswith(b'MZ'):
+            return False
+        f.seek(int.from_bytes(dos[60:64], 'little'))
+        pe = f.read(94)
+    return (pe.startswith(b'PE\0\0\x64\xaa') and
+            pe[24:26] == b'\x0b\x02' and pe[92:94] == b'\x0a\x00')
 
 
 def identity(tree):
@@ -254,13 +265,18 @@ def main():
     for name in [f'arch/arm64/configs/{entry["vendor"]}.config',
                  f'arch/arm64/configs/{entry["soc"]}.config', f'devices/{device}/kernel.config']:
         check(Path(name).is_file(), name, 'missing')
-    adapter = Path(f'devices/boot/{entry["boot"]}')
-    check(adapter.is_file() and adapter.stat().st_mode & 0o111, f'boot chain {adapter}',
-          'missing or not executable')
-
+    uefi = entry['boot'] == 'uefi'
     own = fragment(f'devices/{device}/kernel.config')
-    dtb_name = own.get('CONFIG_BUILTIN_DTB_NAME', '').strip('"')
-    if not check(dtb_name, 'kernel.config sets CONFIG_BUILTIN_DTB_NAME', 'not set'):
+    if uefi:
+        dtb_name = entry['dtb']
+        dtb_setting = 'device sets the external DTB'
+    else:
+        adapter = Path(f'devices/boot/{entry["boot"]}')
+        check(adapter.is_file() and adapter.stat().st_mode & 0o111, f'boot chain {adapter}',
+              'missing or not executable')
+        dtb_name = own.get('CONFIG_BUILTIN_DTB_NAME', '').strip('"')
+        dtb_setting = 'kernel.config sets CONFIG_BUILTIN_DTB_NAME'
+    if not check(dtb_name, dtb_setting, 'not set'):
         return 1
     dts = Path(f'arch/arm64/boot/dts/{dtb_name}.dts')
     check(dts.is_file(), str(dts), 'missing')
@@ -293,10 +309,20 @@ def main():
         check(bindings, f'"{compatible[0]}" is documented', 'add it to its dt-bindings')
     dt_schema(device, dtb, objdir, record)
     chosen = child(tree, 'chosen') or {}
-    check('bootargs' in chosen, '/chosen/bootargs', 'give the boot arguments in the tree')
     handoff = child(tree, 'chosen', 'fdt-handoff')
-    if check(handoff is not None, '/chosen/fdt-handoff',
-             'describe the bootloader tree it replaces (fdt-handoff.yaml)'):
+    image = objdir / 'arch/arm64/boot/Image'
+    if uefi:
+        check(have.get('CONFIG_EFI_STUB') == 'y', 'EFI stub is enabled')
+        check(have.get('CONFIG_ARM64_FDT_HANDOFF', 'n') == 'n',
+              'kernel keeps the loader-provided device tree')
+        check('bootargs' not in chosen and handoff is None,
+              'loader supplies boot arguments and the external device tree')
+        check(image.is_file() and is_arm64_efi(image), 'Image is an AArch64 EFI application',
+              'build the uncompressed Image with the EFI stub')
+    if not uefi:
+        check('bootargs' in chosen, '/chosen/bootargs', 'give the boot arguments in the tree')
+    if not uefi and check(handoff is not None, '/chosen/fdt-handoff',
+                          'describe the bootloader tree it replaces (fdt-handoff.yaml)'):
         mine = identity(tree)
         check(mine['compatible'], 'fdt-handoff: stock-compatible', 'required')
         check(mine['model'] or mine['bootargs'], 'fdt-handoff: stock-model or stock-bootargs',
@@ -315,6 +341,8 @@ def main():
             if codename == device:
                 continue
             name = fragment(other).get('CONFIG_BUILTIN_DTB_NAME', '').strip('"')
+            if not name:
+                continue
             path = objdir / f'arch/arm64/boot/dts/{name}.dtb'
             if not path.is_file():
                 print(f'skip  identity against {codename}: {name}.dtb not in this object tree')
@@ -323,12 +351,12 @@ def main():
                   f'identity differs from {codename}',
                   'both descriptions can match one bootloader tree')
 
-    image = objdir / 'arch/arm64/boot/Image'
-    if image.is_file():
-        check(dtb.read_bytes() in image.read_bytes(), 'Image carries this device tree',
-              'rebuild the Image after the dtb')
-    else:
-        print('skip  built-in tree: no Image yet')
+    if not uefi:
+        if image.is_file():
+            check(dtb.read_bytes() in image.read_bytes(), 'Image carries this device tree',
+                  'rebuild the Image after the dtb')
+        else:
+            print('skip  built-in tree: no Image yet')
 
     if base:
         hygiene(base)

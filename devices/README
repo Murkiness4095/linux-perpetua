@@ -17,13 +17,14 @@ devices/<codename>/ describes one device, named by its codename:
                    vendor  the SoC vendor's configuration fragment
                    soc     the SoC's configuration fragment
                    boot    the boot chain, see "Booting" below
-  kernel.config  the device's own configuration fragment. It sets
-                 CONFIG_BUILTIN_DTB_NAME to the device tree of the device
-                 and enables the drivers of its own components.
+                   dtb     for uefi, external DTB path without the .dtb suffix
+  kernel.config  the device's own configuration fragment. It enables the
+                 board's drivers and, on Android boot chains, sets
+                 CONFIG_BUILTIN_DTB_NAME to the device tree.
 
-The device tree itself is in arch/arm64/boot/dts. Its /chosen/fdt-handoff
-node tells the kernel which bootloader tree it replaces and what to carry
-over from it (Documentation/devicetree/bindings/arm/fdt-handoff.yaml).
+The device tree is in arch/arm64/boot/dts. For an Android boot chain, its
+/chosen/fdt-handoff node identifies the firmware tree to replace and the
+properties to carry over (Documentation/devicetree/bindings/arm/fdt-handoff.yaml).
 
 
 Configuration
@@ -71,9 +72,12 @@ packaging does not depend on the device:
 Booting
 -------
 
-The bootloader keeps booting its own images. The kernel replaces the
-bootloader's device tree with its built-in one (ARM64_FDT_HANDOFF), and
-devices/boot holds one tool per boot chain that writes the images:
+On UEFI, the OS bootloader loads the EFI-stub Image, external DTB and initrd
+from the ESP. No boot-image adapter or FDT handoff is used.
+
+Android bootloaders keep booting their own images. The kernel replaces their
+DTB with its built-in one (ARM64_FDT_HANDOFF), and devices/boot holds one tool
+per Android boot chain that writes the images:
 
   android-gki   The GKI layout of Android 13 and later: a boot image with
                 only the kernel and an init_boot image with only the

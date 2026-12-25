@@ -52,27 +52,6 @@
 		ranges;
 		stdout-path = "serial0:115200n8";
 
-		/*
-		 * Reboot a minute after a panic, so an unattended phone comes
-		 * back. The bootloader splash shows the console until the
-		 * display driver takes over: keep its clocks and power domains
-		 * on. Mu UEFI loads the initrd itself.
-		 */
-		bootargs = "console=tty0 panic=60 softlockup_panic=1 loglevel=7 bootconfig clk_ignore_unused pd_ignore_unused";
-
-		/*
-		 * Mu UEFI passes the Xiaomi Mi 9 tree it ships (root model
-		 * "Xiaomi Mi 9", compatible "xiaomi,cepheus", "qcom,sm8150"),
-		 * with the bootloader's memory map and /chosen filled in. The
-		 * tree is reconstructed from that UEFI image: the boot chain
-		 * is UEFI, not the Android bootloader of the stock system.
-		 */
-		fdt-handoff {
-			stock-compatible = "xiaomi,cepheus", "qcom,sm8150";
-			stock-model = "Xiaomi Mi 9";
-			keep-initrd;
-		};
-
 		framebuffer: framebuffer@9c000000 {
 			compatible = "simple-framebuffer";
 			reg = <0 0x9c000000 0 0x2300000>;
@@ -793,22 +772,18 @@
 	clock-frequency = <400000>;
 
 	touchscreen@49 {
-		compatible = "st,fts";
+		compatible = "st,stmfts5";
 		reg = <0x49>;
 
 		interrupt-parent = <&tlmm>;
 		interrupts = <122 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&tlmm 12 GPIO_ACTIVE_LOW>;
 
 		vdd-supply = <&touch_vddio_vreg>;
 		avdd-supply = <&vreg_l1c_1p8>;
 
-		fts,regulator_vdd = "vdd";
-		fts,regulator_avdd = "avdd";
-		fts,irq-gpio = <&tlmm 122 0>;
-		fts,irq-flags = <0x2008>;
-		fts,reset-gpio = <&tlmm 12 0>;
-		fts,x-max = <1080>;
-		fts,y-max = <2340>;
+		touchscreen-size-x = <1080>;
+		touchscreen-size-y = <2340>;
 
 		pinctrl-names = "default", "sleep";
 		pinctrl-0 = <&touch_int_default &touch_reset_default>;

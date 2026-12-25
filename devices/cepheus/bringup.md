@@ -10,17 +10,13 @@ those belongs in the device's own workspace.
   upstream dtsi `sm8150`.
 - Boot chain on the test device: **Mu UEFI (Project Aloha 2412.74) →
   systemd-boot → Linux**, root on the internal UFS, ext4 or tmpfs.
-  This is not the stock Android bootloader, so the `android-gki`
-  adapter does not describe it. The device entry uses `android-gki` for
-  now because `devices/boot` has no UEFI adapter; adding one is step 1
-  work when the boot images are written.
+  systemd-boot loads the EFI kernel, external DTB and generation initrd.
+  This does not use the Android boot-image adapter or the built-in FDT handoff.
 - Bootloader tree: the Mu UEFI image ships
   `Platforms/SurfaceDuo1Pkg/Device/xiaomi-cepheus/DeviceTreeBlob/Linux/linux-cepheus.dtb`,
   whose root is model "Xiaomi Mi 9", compatible "xiaomi,cepheus",
   "qcom,sm8150", with simple-framebuffer and the board clocks in /chosen.
-  **Reconstructed** from the UEFI image, not captured from a stock boot:
-  the device has run Linux for a long time. The first boot of step 2
-  proves the description.
+  This is the firmware's fallback tree, not the per-generation DTB we test.
 - Reference kernel: Murkiness4095/cepheus-linux at `f3ef4c6`, based on
   qianxiao1234/cepheus-linux. It has the device tree, the EA8076 panel
   driver, the FTS521 touch driver (vendor style, `fts_lib` included), the
@@ -33,6 +29,9 @@ Imported:
 
 - `sm8150-xiaomi-cepheus.dts`, `devices/cepheus/`, `sm8150.config`.
 - `panel-samsung-ea8076.c`.
+- FTS521 over I²C uses the in-tree `stmfts5` driver and standard touchscreen
+  binding. Its FIFO command and contact layout match the reference driver.
+  Touch and resume still need a device test.
 
 Still missing in this tree, so left out of the DTS for now:
 
@@ -43,12 +42,10 @@ Still missing in this tree, so left out of the DTS for now:
 - pm8150b charger and fuel gauge (`&pm8150b_charger`, `&pm8150b_fg`).
   This tree's pm8150b.dtsi has no such nodes and no driver or binding
   for them.
-- FTS521 touchscreen: the reference driver is a vendor stack and may
-  not be imported as is (devices/README). A standard input driver has
-  to be written, or an upstream one found.
 - idt,p9220 wireless charger.
 
 ## Step 2: boot (not started)
 
-Needs a built Image and a boot path that writes the UEFI ESP. Not done
-yet: no bootloader write without a recovery path in the record.
+Use the matching Image and external DTB in a NixOS generation. Keep the
+known-good generation bootable and verify a cold boot to Denial before
+making this kernel the main flake input.

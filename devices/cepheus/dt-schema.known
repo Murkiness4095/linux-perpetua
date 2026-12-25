@@ -2,8 +2,6 @@
 # fails on any other. Written by devices/check --record-dt-schema.
 /soc@0/display-subsystem@ae00000/dsi@ae94000/panel@0: failed to match any schema with compatible: ['samsung,ea8076']
 /soc@0/geniqup@8c0000/i2c@890000/idtp9220@3b: failed to match any schema with compatible: ['idt,p9220']
-/soc@0/geniqup@cc0000/i2c@c80000/touchscreen@49: failed to match any schema with compatible: ['st,fts']
-chosen: 'fdt-handoff' does not match any of the regexes: '^framebuffer', '^pinctrl-[0-9]+$'
 gpio@c000 (qcom,pm8150-gpio): 'vol-up-active' does not match any of the regexes: '-hog(-[0-9]+)?$', '-state$', '^pinctrl-[0-9]+$'
 gpio@c000 (qcom,pm8150b-gpio): 'vdd-boost-en-pin' does not match any of the regexes: '-hog(-[0-9]+)?$', '-state$', '^pinctrl-[0-9]+$'
 gpio_keys (gpio-keys): 'ai_key', 'vol_up' do not match any of the regexes: '^(button|event|key|switch|(button|event|key|switch)-[a-z0-9-]+|[a-z0-9-]+-(button|event|key|switch))$', '^pinctrl-[0-9]+$'
@@ -35,9 +33,4 @@ remoteproc@4080000 (qcom,sm8150-mpss-pas): Unevaluated properties are not allowe
 remoteproc@4080000 (qcom,sm8150-mpss-pas): glink-edge: 'qrtr' does not match any of the regexes: '^pinctrl-[0-9]+$'
 remoteproc@4080000 (qcom,sm8150-mpss-pas): glink-edge: Unevaluated properties are not allowed ('qrtr' was unexpected)
 rsc@18200000 (qcom,rpmh-rsc): 'pm8150-rpmh-regulators', 'pm8150l-rpmh-regulators' do not match any of the regexes: '^pinctrl-[0-9]+$', '^regulators(-[0-9])?$'
-touchscreen@49 (st,fts): fts,irq-flags: b'\x00\x00 \x08' is not of type 'object', 'integer', 'array', 'boolean', 'null'
-touchscreen@49 (st,fts): fts,regulator_avdd: b'avdd\x00' is not of type 'object', 'integer', 'array', 'boolean', 'null'
-touchscreen@49 (st,fts): fts,regulator_vdd: b'vdd\x00' is not of type 'object', 'integer', 'array', 'boolean', 'null'
-touchscreen@49 (st,fts): fts,x-max: b'\x00\x00\x048' is not of type 'object', 'integer', 'array', 'boolean', 'null'
-touchscreen@49 (st,fts): fts,y-max: b'\x00\x00\t$' is not of type 'object', 'integer', 'array', 'boolean', 'null'
 typec@1500 (qcom,pm8150b-typec): 'vdd-pdphy-supply' is a required property

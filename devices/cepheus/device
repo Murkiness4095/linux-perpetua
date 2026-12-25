@@ -2,4 +2,5 @@
 name='Xiaomi Mi 9'
 vendor=qcom
 soc=sm8150
-boot=android-gki
+boot=uefi
+dtb=qcom/sm8150-xiaomi-cepheus
