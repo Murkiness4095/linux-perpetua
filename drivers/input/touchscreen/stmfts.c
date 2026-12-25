@@ -18,6 +18,7 @@
 #include <linux/irq.h>
 #include <linux/leds.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/pm_runtime.h>
 #include <linux/regulator/consumer.h>
 #include <linux/spi/spi.h>
@@ -157,6 +158,7 @@ struct stmfts_data {
 	bool led_status;
 	bool hover_enabled;
 	bool running;
+	bool read_fifo_entries;
 };
 
 struct stmfts_bus_ops {
@@ -223,8 +225,30 @@ static int stmfts_read(struct stmfts_data *sdata, u8 cmd, u8 *buf, size_t len)
 
 static int stmfts_read_events(struct stmfts_data *sdata)
 {
-	return stmfts_read(sdata, STMFTS_READ_ALL_EVENT, sdata->data,
-			   STMFTS_DATA_MAX_SIZE);
+	int i, ret;
+
+	if (!sdata->read_fifo_entries)
+		return stmfts_read(sdata, STMFTS_READ_ALL_EVENT, sdata->data,
+				   STMFTS_DATA_MAX_SIZE);
+
+	/* FTS521 also pops one entry when the FIFO opcode is read for 8 bytes. */
+	for (i = 0; i < STMFTS_STACK_DEPTH; i++) {
+		u8 *event = &sdata->data[i * STMFTS_EVENT_SIZE];
+
+		ret = stmfts_read(sdata, STMFTS_READ_ALL_EVENT, event, STMFTS_EVENT_SIZE);
+		if (ret) {
+			if (!i)
+				return ret;
+
+			/* Keep events already popped, including any contact releases. */
+			event[0] = STMFTS_EV_NO_EVENT;
+			dev_warn_ratelimited(sdata->dev, "FIFO read interrupted: %d\n", ret);
+		}
+		if (event[0] == STMFTS_EV_NO_EVENT)
+			break;
+	}
+
+	return 0;
 }
 
 /* FTS4 event handling functions */
@@ -1231,6 +1255,8 @@ static int stmfts_i2c_probe(struct i2c_client *client)
 	sdata->client = client;
 	sdata->bus = &stmfts_i2c_bus_ops;
 	sdata->ops = i2c_get_match_data(client);
+	sdata->read_fifo_entries = sdata->ops == &stmfts5_ops &&
+		of_machine_is_compatible("xiaomi,cepheus");
 
 	return stmfts_probe(sdata, BUS_I2C);
 }
