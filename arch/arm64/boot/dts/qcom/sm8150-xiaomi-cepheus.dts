@@ -831,6 +831,11 @@
 	};
 };
 
+&remoteproc_slpi {
+	firmware-name = "qcom/sm8150/xiaomi/cepheus/slpi.mbn";
+	status = "okay";
+};
+
 /* PMIC GLINK：跟 ADSP 里的 battmgr 通信，提供电量/充电信息 */
 / {
 	pmic-glink {
