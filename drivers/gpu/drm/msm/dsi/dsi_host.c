@@ -186,11 +186,6 @@ struct msm_dsi_host {
 	bool registered;
 	bool power_on;
 	/*
-	 * Until the first power-on the panel may still show the bootloader's
-	 * splash: a PHY or controller reset under it turned it white.
-	 */
-	bool splash;
-	/*
 	 * The controller was still sending the bootloader's video stream at
 	 * bind: the host holds its power and the link clocks for it, from
 	 * before the boot framebuffer lets go of them to the first power-on.
@@ -2380,16 +2375,9 @@ int msm_dsi_host_register(struct mipi_dsi_host *host)
 	if (!msm_host->registered) {
 		host->dev = &msm_host->pdev->dev;
 		host->ops = &dsi_host_ops;
-		/*
-		 * Before the registration: it can probe the panel, bind the
-		 * display and power the link on before it returns.
-		 */
-		msm_host->splash = true;
 		ret = mipi_dsi_host_register(host);
-		if (ret) {
-			msm_host->splash = false;
+		if (ret)
 			return ret;
-		}
 
 		msm_host->registered = true;
 	}
@@ -2647,7 +2635,7 @@ void msm_dsi_host_reset_phy(struct mipi_dsi_host *host)
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
 
 	DBG("");
-	if (msm_host->splash)
+	if (msm_host->boot_stream)
 		return;
 	dsi_write(msm_host, REG_DSI_PHY_RESET, DSI_PHY_RESET_RESET);
 	/* Make sure fully reset */
@@ -2841,17 +2829,11 @@ int msm_dsi_host_power_on(struct mipi_dsi_host *host,
 
 	dsi_timing_setup(msm_host, is_bonded_dsi);
 	if (host->boot_stream) {
-		msm_host->splash = false;
 		dsi_ctrl_take_over(msm_host);
 		/* The link clocks and the power are this power-on's from here. */
 		msm_dsi_host_drop_boot_stream(host);
 	} else {
-		if (msm_host->splash) {
-			msm_host->splash = false;
-			dsi_write(msm_host, REG_DSI_CLK_CTRL, DSI_CLK_CTRL_ENABLE_CLKS);
-		} else {
-			dsi_sw_reset(msm_host);
-		}
+		dsi_sw_reset(msm_host);
 		dsi_ctrl_enable(msm_host, phy_shared_timings, phy);
 	}
 
