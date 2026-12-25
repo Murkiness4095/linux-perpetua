@@ -107,6 +107,8 @@ static const struct resource_name_formats vreg_rsc_name_lookup[NUM_REGULATOR_TYP
 #define PMIC530_LDO_MODE_HPM			7
 
 #define PMIC_ID_LEN				4
+#define CMD_DB_VRM_TYPE_XOB			2
+
 /**
  * struct rpmh_vreg_hw_data - RPMh regulator hardware configurations
  * @regulator_type:		RPMh accelerator type used to manage this
@@ -155,6 +157,7 @@ struct rpmh_vreg_hw_data {
  *				wait for an ACK from RPMh before continuing even
  *				if it corresponds to a strictly lower power
  *				state (e.g. enabled --> disabled).
+ * @xob_resource:		Firmware exposes this configurable rail as XOB.
  * @enabled:			Flag indicating if the regulator is enabled or
  *				not
  * @bypassed:			Boolean indicating if the regulator is in
@@ -170,6 +173,7 @@ struct rpmh_vreg {
 	struct regulator_desc		rdesc;
 	const struct rpmh_vreg_hw_data	*hw_data;
 	bool				always_wait_for_ack;
+	bool				xob_resource;
 
 	int				enabled;
 	bool				bypassed;
@@ -279,7 +283,7 @@ static int rpmh_regulator_vrm_get_voltage_sel(struct regulator_dev *rdev)
 	struct rpmh_vreg *vreg = rdev_get_drvdata(rdev);
 	int ret, uV = 0;
 
-	if (vreg->voltage_selector < 0) {
+	if (vreg->voltage_selector < 0 && !vreg->xob_resource) {
 		ret = _rpmh_regulator_vrm_get_voltage(rdev, &uV);
 		if (!ret && uV != 0)
 			vreg->voltage_selector = regulator_map_voltage_linear_range(rdev,
@@ -484,19 +488,6 @@ static const struct regulator_ops rpmh_regulator_xob_ops = {
 	.is_enabled		= rpmh_regulator_is_enabled,
 };
 
-/**
- * rpmh_regulator_init_vreg() - initialize all attributes of an rpmh-regulator
- * @vreg:		Pointer to the individual rpmh-regulator resource
- * @dev:			Pointer to the top level rpmh-regulator PMIC device
- * @node:		Pointer to the individual rpmh-regulator resource
- *			device node
- * @pmic_id:		String used to identify the top level rpmh-regulator
- *			PMIC device on the board
- * @pmic_rpmh_data:	Pointer to a null-terminated array of rpmh-regulator
- *			resources defined for the top level PMIC device
- *
- * Return: 0 on success, or a negative error number on failure
- */
 static int rpmh_regulator_determine_initial_mode(struct rpmh_vreg *vreg)
 {
 	struct tcs_cmd cmd = {
@@ -516,7 +507,7 @@ static int rpmh_regulator_determine_initial_mode(struct rpmh_vreg *vreg)
 	if (!sts)
 		return 0;
 
-	if (vreg->hw_data->regulator_type == XOB)
+	if (vreg->hw_data->regulator_type == XOB || vreg->xob_resource)
 		return 0;
 
 	ret = rpmh_regulator_vrm_get_pmic_mode(vreg, &pmic_mode);
@@ -564,6 +555,30 @@ static int rpmh_regulator_determine_initial_mode(struct rpmh_vreg *vreg)
 	return 0;
 }
 
+/* Firmware can map a configurable rail to XOB, which only supports enable. */
+static bool rpmh_regulator_is_xob_resource(const char *rsc_name)
+{
+	const u8 *aux;
+	size_t len;
+
+	aux = cmd_db_read_aux_data(rsc_name, &len);
+
+	return !IS_ERR(aux) && len && aux[0] == CMD_DB_VRM_TYPE_XOB;
+}
+
+/**
+ * rpmh_regulator_init_vreg() - initialize all attributes of an rpmh-regulator
+ * @vreg:		Pointer to the individual rpmh-regulator resource
+ * @dev:		Pointer to the top level rpmh-regulator PMIC device
+ * @node:		Pointer to the individual rpmh-regulator resource
+ *			device node
+ * @pmic_id:		String used to identify the top level rpmh-regulator
+ *			PMIC device on the board
+ * @pmic_rpmh_data:	Pointer to a null-terminated array of rpmh-regulator
+ *			resources defined for the top level PMIC device
+ *
+ * Return: 0 on success, or a negative error number on failure
+ */
 static int rpmh_regulator_init_vreg(struct rpmh_vreg *vreg, struct device *dev,
 			struct device_node *node, const char *pmic_id,
 			const struct rpmh_vreg_init_data *pmic_rpmh_data)
@@ -608,6 +623,8 @@ static int rpmh_regulator_init_vreg(struct rpmh_vreg *vreg, struct device *dev,
 	vreg->rdesc.name = rpmh_data->name;
 	vreg->rdesc.supply_name = rpmh_data->supply_name;
 	vreg->hw_data = rpmh_data->hw_data;
+	vreg->xob_resource = vreg->hw_data->regulator_type != XOB &&
+			     rpmh_regulator_is_xob_resource(rpmh_resource_name);
 
 	vreg->enabled = -EINVAL;
 	vreg->voltage_selector = -ENOTRECOVERABLE;
