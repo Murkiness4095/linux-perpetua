@@ -776,7 +776,7 @@
 		reg = <0x49>;
 
 		interrupt-parent = <&tlmm>;
-		interrupts = <122 IRQ_TYPE_EDGE_FALLING>;
+		interrupts = <122 IRQ_TYPE_LEVEL_LOW>;
 		reset-gpios = <&tlmm 12 GPIO_ACTIVE_LOW>;
 
 		vdd-supply = <&touch_vddio_vreg>;
