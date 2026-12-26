@@ -469,6 +469,9 @@ static int q6slim_set_channel_map(struct snd_soc_dai *dai,
 			return -EINVAL;
 		}
 
+		if (tx_num > AFE_PORT_MAX_AUDIO_CHAN_CNT)
+			tx_num = AFE_PORT_MAX_AUDIO_CHAN_CNT;
+
 		for (i = 0; i < tx_num; i++)
 			pcfg->slim.ch_mapping[i] = tx_slot[i];
 
@@ -480,6 +483,9 @@ static int q6slim_set_channel_map(struct snd_soc_dai *dai,
 			pr_err("%s: rx slot not found\n", __func__);
 			return -EINVAL;
 		}
+
+		if (rx_num > AFE_PORT_MAX_AUDIO_CHAN_CNT)
+			rx_num = AFE_PORT_MAX_AUDIO_CHAN_CNT;
 
 		for (i = 0; i < rx_num; i++)
 			pcfg->slim.ch_mapping[i] =   rx_slot[i];

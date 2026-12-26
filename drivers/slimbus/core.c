@@ -59,6 +59,9 @@ static void slim_device_update_status(struct slim_device *sbdev,
 		sbdrv->device_status(sbdev, sbdev->status);
 }
 
+static int slim_device_alloc_laddr(struct slim_device *sbdev,
+				   bool report_present, bool notify);
+
 static int slim_device_probe(struct device *dev)
 {
 	struct slim_device	*sbdev = to_slim_device(dev);
@@ -69,16 +72,21 @@ static int slim_device_probe(struct device *dev)
 	if (ret)
 		return ret;
 
-	/* try getting the logical address after probe */
-	ret = slim_get_logical_addr(sbdev);
-	if (!ret) {
-		slim_device_update_status(sbdev, SLIM_DEVICE_STATUS_UP);
-	} else {
-		dev_err(&sbdev->dev, "Failed to get logical address\n");
-		ret = -EPROBE_DEFER;
+	if (!sbdev->is_laddr_valid) {
+		ret = slim_device_alloc_laddr(sbdev, false, false);
+		if (ret) {
+			if (sbdrv->remove)
+				sbdrv->remove(sbdev);
+			return -EPROBE_DEFER;
+		}
 	}
 
-	return ret;
+	/* A newly bound driver needs UP even if already enumerated. */
+	sbdev->status = SLIM_DEVICE_STATUS_UP;
+	if (sbdrv->device_status)
+		sbdrv->device_status(sbdev, SLIM_DEVICE_STATUS_UP);
+
+	return 0;
 }
 
 static void slim_device_remove(struct device *dev)
@@ -418,7 +426,7 @@ struct slim_device *of_slim_get_device(struct slim_controller *ctrl,
 EXPORT_SYMBOL_GPL(of_slim_get_device);
 
 static int slim_device_alloc_laddr(struct slim_device *sbdev,
-				   bool report_present)
+				   bool report_present, bool notify)
 {
 	struct slim_controller *ctrl = sbdev->ctrl;
 	u8 laddr;
@@ -453,7 +461,8 @@ static int slim_device_alloc_laddr(struct slim_device *sbdev,
 	sbdev->is_laddr_valid = true;
 	mutex_unlock(&ctrl->lock);
 
-	slim_device_update_status(sbdev, SLIM_DEVICE_STATUS_UP);
+	if (notify)
+		slim_device_update_status(sbdev, SLIM_DEVICE_STATUS_UP);
 
 	dev_dbg(ctrl->dev, "setting slimbus l-addr:%x, ea:%x,%x,%x,%x\n",
 		laddr, sbdev->e_addr.manf_id, sbdev->e_addr.prod_code,
@@ -503,7 +512,7 @@ int slim_device_report_present(struct slim_controller *ctrl,
 		*laddr = sbdev->laddr;
 		ret = 0;
 	} else {
-		ret = slim_device_alloc_laddr(sbdev, true);
+		ret = slim_device_alloc_laddr(sbdev, true, true);
 	}
 
 	put_device(&sbdev->dev);
@@ -525,7 +534,7 @@ EXPORT_SYMBOL_GPL(slim_device_report_present);
 int slim_get_logical_addr(struct slim_device *sbdev)
 {
 	if (!sbdev->is_laddr_valid)
-		return slim_device_alloc_laddr(sbdev, false);
+		return slim_device_alloc_laddr(sbdev, false, true);
 
 	return 0;
 }
