@@ -2679,6 +2679,7 @@ ath10k_wmi_tlv_op_gen_peer_assoc(struct ath10k *ar,
 	struct wmi_tlv *tlv;
 	struct sk_buff *skb;
 	size_t len, legacy_rate_len, ht_rate_len;
+	u32 flags = arg->peer_flags;
 	void *ptr;
 
 	if (arg->peer_mpdu_density > 16)
@@ -2708,7 +2709,12 @@ ath10k_wmi_tlv_op_gen_peer_assoc(struct ath10k *ar,
 	cmd->vdev_id = __cpu_to_le32(arg->vdev_id);
 	cmd->new_assoc = __cpu_to_le32(arg->peer_reassoc ? 0 : 1);
 	cmd->assoc_id = __cpu_to_le32(arg->peer_aid);
-	cmd->flags = __cpu_to_le32(arg->peer_flags);
+	/* WCN3990 uses the legacy 160 MHz bit for P2P peers. */
+	if (QCA_REV_WCN3990(ar) && (flags & WMI_TLV_PEER_160MHZ)) {
+		flags &= ~WMI_TLV_PEER_160MHZ;
+		flags |= WMI_TLV_PEER_160MHZ_WCN3990;
+	}
+	cmd->flags = __cpu_to_le32(flags);
 	cmd->caps = __cpu_to_le32(arg->peer_caps);
 	cmd->listen_intval = __cpu_to_le32(arg->peer_listen_intval);
 	cmd->ht_caps = __cpu_to_le32(arg->peer_ht_caps);
