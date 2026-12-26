@@ -1747,7 +1747,9 @@ void ath10k_wmi_put_wmi_channel(struct ath10k *ar, struct wmi_channel *ch,
 		ch->band_center_freq2 = __cpu_to_le32(arg->band_center_freq1);
 	}
 
-	if (chan && chan->flags & IEEE80211_CHAN_RADAR)
+	/* WCN3990 station vdevs follow the AP's DFS channel management. */
+	if (chan && (chan->flags & IEEE80211_CHAN_RADAR) &&
+	    !(QCA_REV_WCN3990(ar) && arg->sta_vdev))
 		flags |= WMI_CHAN_FLAG_DFS_CFREQ2;
 
 	ch->min_power = arg->min_power;
