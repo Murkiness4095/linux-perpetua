@@ -355,7 +355,7 @@ static const struct imx481_reg imx481_mode_regs[] = {
 	{ 0x020f, 0x00 },
 };
 
-static const struct imx481_mode supported_mode = {
+static const struct imx481_mode imx481_coral_mode = {
 	.width = 4656,
 	.height = 3496,
 	.hblank = 464,
@@ -363,8 +363,12 @@ static const struct imx481_mode supported_mode = {
 	.vblank_min = 58,
 	.vblank_max = 62039,
 	.pclk = 546000000,
-	.link_freq_idx = 0,
+	.link_freq = 654000000,
 	.code = MEDIA_BUS_FMT_SRGGB10_1X10,
+	.init = {
+		.num_of_regs = ARRAY_SIZE(imx481_init_regs),
+		.regs = imx481_init_regs,
+	},
 	.reg_list = {
 		.num_of_regs = ARRAY_SIZE(imx481_mode_regs),
 		.regs = imx481_mode_regs,
