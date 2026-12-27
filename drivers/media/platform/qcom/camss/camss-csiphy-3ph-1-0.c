@@ -1873,6 +1873,7 @@ static bool csiphy_is_gen2(u32 version)
 	case CAMSS_6350:
 	case CAMSS_7250:
 	case CAMSS_7280:
+	case CAMSS_8150:
 	case CAMSS_8250:
 	case CAMSS_8280XP:
 	case CAMSS_8300:
@@ -1960,6 +1961,7 @@ static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 			regs->cphy_band_count = ARRAY_SIZE(cphy_bands_sm8350);
 		}
 		break;
+	case CAMSS_8150:
 	case CAMSS_8280XP:
 		if (c->phy_cfg == V4L2_MBUS_CSI2_DPHY) {
 			regs->lane_regs = &lane_regs_sc8280xp[0];

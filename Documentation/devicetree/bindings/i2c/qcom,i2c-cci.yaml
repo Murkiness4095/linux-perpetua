@@ -42,6 +42,7 @@ properties:
               - qcom,sm6225-cci
               - qcom,sm6350-cci
               - qcom,sm7250-cci
+              - qcom,sm8150-cci
               - qcom,sm8250-cci
               - qcom,sm8450-cci
               - qcom,sm8550-cci
@@ -229,6 +230,7 @@ allOf:
             enum:
               - qcom,sc7280-cci
               - qcom,sm7250-cci
+              - qcom,sm8150-cci
               - qcom,sm8250-cci
               - qcom,sm8450-cci
     then:

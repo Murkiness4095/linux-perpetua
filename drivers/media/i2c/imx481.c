@@ -51,14 +51,10 @@
 #define IMX481_REG_HOLD		0x0104
 
 /* Input clock rate */
-#define IMX481_INCLK_RATE	24000000
-
-#define IMX481_VANA_MIN_UV	2850000
-#define IMX481_VANA_MAX_UV	2850000
-#define IMX481_VDIG_LOAD_UA	1100000
+#define IMX481_INCLK_CORAL	24000000
+#define IMX481_INCLK_CEPHEUS	19200000
 
 /* CSI2 HW configuration */
-#define IMX481_LINK_FREQ	654000000
 #define IMX481_NUM_DATA_LANES	4
 
 #define IMX481_REG_MIN		0x00
@@ -94,7 +90,8 @@ struct imx481_reg_list {
  * @vblank_min: Minimum vertical blanking in lines
  * @vblank_max: Maximum vertical blanking in lines
  * @pclk: Sensor pixel clock
- * @link_freq_idx: Link frequency index
+ * @link_freq: CSI-2 link frequency in Hz
+ * @init: Sensor initialization registers
  * @reg_list: Register list for sensor mode
  */
 struct imx481_mode {
@@ -106,7 +103,8 @@ struct imx481_mode {
 	u32 vblank_min;
 	u32 vblank_max;
 	u64 pclk;
-	u32 link_freq_idx;
+	s64 link_freq;
+	struct imx481_reg_list init;
 	struct imx481_reg_list reg_list;
 };
 
@@ -160,11 +158,8 @@ struct imx481 {
 	struct mutex mutex;
 };
 
-static const s64 link_freq[] = {
-	IMX481_LINK_FREQ,
-};
-
 #include "imx481-coral-tables.h"
+#include "imx481-cepheus-tables.h"
 
 /**
  * to_imx481() - imx481 V4L2 sub-device to imx481 device.
@@ -279,10 +274,6 @@ static int imx481_update_controls(struct imx481 *imx481,
 				  const struct imx481_mode *mode)
 {
 	int ret;
-
-	ret = __v4l2_ctrl_s_ctrl(imx481->link_freq_ctrl, mode->link_freq_idx);
-	if (ret)
-		return ret;
 
 	ret = __v4l2_ctrl_s_ctrl(imx481->hblank_ctrl, mode->hblank);
 	if (ret)
@@ -406,10 +397,12 @@ static int imx481_enum_mbus_code(struct v4l2_subdev *sd,
 				 struct v4l2_subdev_state *sd_state,
 				 struct v4l2_subdev_mbus_code_enum *code)
 {
+	struct imx481 *imx481 = to_imx481(sd);
+
 	if (code->index > 0)
 		return -EINVAL;
 
-	code->code = supported_mode.code;
+	code->code = imx481->cur_mode->code;
 
 	return 0;
 }
@@ -426,15 +419,15 @@ static int imx481_enum_frame_size(struct v4l2_subdev *sd,
 				  struct v4l2_subdev_state *sd_state,
 				  struct v4l2_subdev_frame_size_enum *fsize)
 {
-	if (fsize->index > 0)
+	struct imx481 *imx481 = to_imx481(sd);
+	const struct imx481_mode *mode = imx481->cur_mode;
+
+	if (fsize->index > 0 || fsize->code != mode->code)
 		return -EINVAL;
 
-	if (fsize->code != supported_mode.code)
-		return -EINVAL;
-
-	fsize->min_width = supported_mode.width;
+	fsize->min_width = mode->width;
 	fsize->max_width = fsize->min_width;
-	fsize->min_height = supported_mode.height;
+	fsize->min_height = mode->height;
 	fsize->max_height = fsize->min_height;
 
 	return 0;
@@ -509,7 +502,7 @@ static int imx481_set_pad_format(struct v4l2_subdev *sd,
 
 	mutex_lock(&imx481->mutex);
 
-	mode = &supported_mode;
+	mode = imx481->cur_mode;
 	imx481_fill_pad_format(imx481, mode, fmt);
 
 	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY) {
@@ -519,8 +512,6 @@ static int imx481_set_pad_format(struct v4l2_subdev *sd,
 		*framefmt = fmt->format;
 	} else {
 		ret = imx481_update_controls(imx481, mode);
-		if (!ret)
-			imx481->cur_mode = mode;
 	}
 
 	mutex_unlock(&imx481->mutex);
@@ -561,7 +552,7 @@ static int imx481_init_state(struct v4l2_subdev *sd,
 	struct v4l2_subdev_format fmt = { 0 };
 
 	fmt.which = sd_state ? V4L2_SUBDEV_FORMAT_TRY : V4L2_SUBDEV_FORMAT_ACTIVE;
-	imx481_fill_pad_format(imx481, &supported_mode, &fmt);
+	imx481_fill_pad_format(imx481, imx481->cur_mode, &fmt);
 
 	return imx481_set_pad_format(sd, sd_state, &fmt);
 }
@@ -577,8 +568,8 @@ static int imx481_start_streaming(struct imx481 *imx481)
 	const struct imx481_reg_list *reg_list;
 	int ret;
 
-	ret = imx481_write_regs(imx481, imx481_init_regs,
-				ARRAY_SIZE(imx481_init_regs));
+	reg_list = &imx481->cur_mode->init;
+	ret = imx481_write_regs(imx481, reg_list->regs, reg_list->num_of_regs);
 	if (ret) {
 		dev_err(imx481->dev, "failed to write global registers\n");
 		return ret;
@@ -701,7 +692,7 @@ static int imx481_parse_hw_config(struct imx481 *imx481)
 		.bus_type = V4L2_MBUS_CSI2_DPHY
 	};
 	struct fwnode_handle *ep;
-	unsigned long rate;
+	u32 rate = IMX481_INCLK_CORAL;
 	unsigned int i;
 	int ret;
 
@@ -731,16 +722,30 @@ static int imx481_parse_hw_config(struct imx481 *imx481)
 		return PTR_ERR(imx481->inclk);
 	}
 
-	ret = clk_set_rate(imx481->inclk, IMX481_INCLK_RATE);
-	if (ret)
-		return dev_err_probe(imx481->dev, ret,
-				     "could not set 24 MHz input clock\n");
-
-	rate = clk_get_rate(imx481->inclk);
-	if (rate != IMX481_INCLK_RATE) {
-		dev_err(imx481->dev, "inclk frequency mismatch\n");
-		return -EINVAL;
+	if (fwnode_property_present(fwnode, "clock-frequency")) {
+		ret = fwnode_property_read_u32(fwnode, "clock-frequency", &rate);
+		if (ret)
+			return ret;
 	}
+
+	switch (rate) {
+	case IMX481_INCLK_CORAL:
+		imx481->cur_mode = &imx481_coral_mode;
+		break;
+	case IMX481_INCLK_CEPHEUS:
+		imx481->cur_mode = &imx481_cepheus_mode;
+		break;
+	default:
+		return dev_err_probe(imx481->dev, -EINVAL,
+				     "unsupported input clock %u Hz\n", rate);
+	}
+
+	ret = clk_set_rate(imx481->inclk, rate);
+	if (ret)
+		return dev_err_probe(imx481->dev, ret, "could not set input clock\n");
+
+	if (clk_get_rate(imx481->inclk) != rate)
+		return dev_err_probe(imx481->dev, -EINVAL, "inclk frequency mismatch\n");
 
 	imx481->vana = devm_regulator_get(imx481->dev, "vana");
 	if (IS_ERR(imx481->vana))
@@ -796,7 +801,7 @@ static int imx481_parse_hw_config(struct imx481 *imx481)
 	}
 
 	for (i = 0; i < bus_cfg.nr_of_link_frequencies; i++)
-		if (bus_cfg.link_frequencies[i] == IMX481_LINK_FREQ)
+		if (bus_cfg.link_frequencies[i] == imx481->cur_mode->link_freq)
 			goto done_endpoint_free;
 
 	ret = -EINVAL;
@@ -845,25 +850,16 @@ static int imx481_power_on(struct device *dev)
 	if (ret)
 		return ret;
 
-	ret = regulator_set_voltage(imx481->vana, IMX481_VANA_MIN_UV,
-				    IMX481_VANA_MAX_UV);
-	if (ret)
-		goto error_auxiliary;
-
 	ret = regulator_enable(imx481->vana);
 	if (ret)
-		goto error_vana_voltage;
+		goto error_auxiliary;
 
 	gpiod_set_value_cansleep(imx481->vana_enable_gpio, 1);
 	usleep_range(1000, 2000);
 
-	ret = regulator_set_load(imx481->vdig, IMX481_VDIG_LOAD_UA);
-	if (ret)
-		goto error_vana;
-
 	ret = regulator_enable(imx481->vdig);
 	if (ret)
-		goto error_vdig_load;
+		goto error_vana;
 	usleep_range(1000, 2000);
 
 	ret = regulator_enable(imx481->vio);
@@ -887,13 +883,9 @@ error_vio:
 	regulator_disable(imx481->vio);
 error_vdig:
 	regulator_disable(imx481->vdig);
-error_vdig_load:
-	regulator_set_load(imx481->vdig, 0);
 error_vana:
 	gpiod_set_value_cansleep(imx481->vana_enable_gpio, 0);
 	regulator_disable(imx481->vana);
-error_vana_voltage:
-	regulator_set_voltage(imx481->vana, 0, IMX481_VANA_MAX_UV);
 error_auxiliary:
 	regulator_bulk_disable(ARRAY_SIZE(imx481->auxiliary), imx481->auxiliary);
 
@@ -915,10 +907,8 @@ static int imx481_power_off(struct device *dev)
 	clk_disable_unprepare(imx481->inclk);
 	regulator_disable(imx481->vio);
 	regulator_disable(imx481->vdig);
-	regulator_set_load(imx481->vdig, 0);
 	gpiod_set_value_cansleep(imx481->vana_enable_gpio, 0);
 	regulator_disable(imx481->vana);
-	regulator_set_voltage(imx481->vana, 0, IMX481_VANA_MAX_UV);
 	regulator_bulk_disable(ARRAY_SIZE(imx481->auxiliary), imx481->auxiliary);
 
 	return 0;
@@ -982,10 +972,7 @@ static int imx481_init_controls(struct imx481 *imx481)
 	imx481->link_freq_ctrl = v4l2_ctrl_new_int_menu(ctrl_hdlr,
 							&imx481_ctrl_ops,
 							V4L2_CID_LINK_FREQ,
-							ARRAY_SIZE(link_freq) -
-							1,
-							mode->link_freq_idx,
-							link_freq);
+							0, 0, &mode->link_freq);
 	if (imx481->link_freq_ctrl)
 		imx481->link_freq_ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
@@ -1070,8 +1057,6 @@ static int imx481_probe(struct i2c_client *client)
 		goto error_power_off;
 	}
 
-	/* Set default mode to max resolution */
-	imx481->cur_mode = &supported_mode;
 	imx481->vblank = imx481->cur_mode->vblank;
 
 	ret = imx481_init_controls(imx481);
