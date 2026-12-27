@@ -54,6 +54,10 @@ properties:
     type: object
     $ref: /schemas/watchdog/qcom,pm8916-wdt.yaml
 
+  system-power-controller:
+    type: boolean
+    description: This PON selects the PMIC shutdown action for PS_HOLD.
+
 required:
   - compatible
   - reg
@@ -65,6 +69,16 @@ patternProperties:
 unevaluatedProperties: false
 
 allOf:
+  - if:
+      not:
+        properties:
+          compatible:
+            contains:
+              const: qcom,pm8998-pon
+    then:
+      properties:
+        system-power-controller: false
+
   - if:
       properties:
         compatible:

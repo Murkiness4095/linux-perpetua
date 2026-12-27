@@ -20,10 +20,16 @@ properties:
     maxItems: 1
 
   interrupts:
-    maxItems: 1
+    minItems: 1
+    items:
+      - description: State of charge changed
+      - description: SMB5 charger phase changed
 
   interrupt-names:
-    const: soc-delta
+    minItems: 1
+    items:
+      - const: soc-delta
+      - const: chg-state-change
 
 required:
   - compatible

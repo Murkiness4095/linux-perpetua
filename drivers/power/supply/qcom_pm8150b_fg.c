@@ -18,6 +18,17 @@
 #define PM8150B_FG_BATT_MISSING	BIT(0)
 #define PM8150B_FG_RR_TEMP	0x288
 
+#define PM8150B_CHGR_STATUS		0x1006
+#define PM8150B_CHGR_STATE_MASK		GENMASK(2, 0)
+#define PM8150B_CHGR_TRICKLE		1
+#define PM8150B_CHGR_PRE_CHARGE		2
+#define PM8150B_CHGR_FULLON		3
+#define PM8150B_CHGR_TAPER		4
+#define PM8150B_CHGR_TERMINATE		5
+#define PM8150B_POWER_PATH_STATUS	0x110b
+#define PM8150B_POWER_PATH_INPUT	(BIT(4) | BIT(3))
+#define PM8150B_POWER_PATH_VALID	BIT(0)
+
 struct pm8150b_fg {
 	struct regmap *regmap;
 	u32 base;
@@ -32,6 +43,43 @@ static int pm8150b_fg_current_ua(const u8 *raw)
 {
 	/* The gauge reports negative raw current while charging. */
 	return -div_s64((s64)(s16)get_unaligned_le16(raw) * 488281, 1000);
+}
+
+static int pm8150b_fg_status(struct pm8150b_fg *fg, int *status)
+{
+	unsigned int path, phase;
+	int ret;
+
+	ret = regmap_read(fg->regmap, PM8150B_POWER_PATH_STATUS, &path);
+	if (ret)
+		return ret;
+
+	if (!(path & PM8150B_POWER_PATH_INPUT) ||
+	    !(path & PM8150B_POWER_PATH_VALID)) {
+		*status = POWER_SUPPLY_STATUS_DISCHARGING;
+		return 0;
+	}
+
+	ret = regmap_read(fg->regmap, PM8150B_CHGR_STATUS, &phase);
+	if (ret)
+		return ret;
+
+	switch (phase & PM8150B_CHGR_STATE_MASK) {
+	case PM8150B_CHGR_TRICKLE:
+	case PM8150B_CHGR_PRE_CHARGE:
+	case PM8150B_CHGR_FULLON:
+	case PM8150B_CHGR_TAPER:
+		*status = POWER_SUPPLY_STATUS_CHARGING;
+		break;
+	case PM8150B_CHGR_TERMINATE:
+		*status = POWER_SUPPLY_STATUS_FULL;
+		break;
+	default:
+		*status = POWER_SUPPLY_STATUS_NOT_CHARGING;
+		break;
+	}
+
+	return 0;
 }
 
 static int pm8150b_fg_get_property(struct power_supply *psy,
@@ -72,6 +120,7 @@ static int pm8150b_fg_get_property(struct power_supply *psy,
 		reg = PM8150B_FG_VOLTAGE;
 		break;
 	case POWER_SUPPLY_PROP_STATUS:
+		return pm8150b_fg_status(fg, &val->intval);
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
 		reg = PM8150B_FG_CURRENT;
 		break;
@@ -95,16 +144,7 @@ static int pm8150b_fg_get_property(struct power_supply *psy,
 		/* RRADC reports whole degrees; power_supply uses tenths. */
 		val->intval = sign_extend32(get_unaligned_le16(raw), 9) * 10;
 	} else {
-		int current_ua = pm8150b_fg_current_ua(raw);
-
-		if (prop == POWER_SUPPLY_PROP_CURRENT_NOW)
-			val->intval = current_ua;
-		else if (current_ua > 0)
-			val->intval = POWER_SUPPLY_STATUS_CHARGING;
-		else if (current_ua < 0)
-			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
-		else
-			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
+		val->intval = pm8150b_fg_current_ua(raw);
 	}
 
 	return 0;
@@ -128,7 +168,7 @@ static const struct power_supply_desc pm8150b_fg_desc = {
 	.get_property = pm8150b_fg_get_property,
 };
 
-static irqreturn_t pm8150b_fg_soc_irq(int irq, void *data)
+static irqreturn_t pm8150b_fg_changed_irq(int irq, void *data)
 {
 	power_supply_changed(data);
 	return IRQ_HANDLED;
@@ -163,7 +203,17 @@ static int pm8150b_fg_probe(struct platform_device *pdev)
 	if (IS_ERR(psy))
 		return dev_err_probe(dev, PTR_ERR(psy), "cannot register fuel gauge\n");
 
-	return devm_request_irq(dev, irq, pm8150b_fg_soc_irq, 0, dev_name(dev), psy);
+	ret = devm_request_irq(dev, irq, pm8150b_fg_changed_irq, 0, dev_name(dev), psy);
+	if (ret)
+		return ret;
+
+	irq = platform_get_irq_byname_optional(pdev, "chg-state-change");
+	if (irq == -ENXIO)
+		return 0;
+	if (irq < 0)
+		return irq;
+
+	return devm_request_irq(dev, irq, pm8150b_fg_changed_irq, 0, dev_name(dev), psy);
 }
 
 static const struct of_device_id pm8150b_fg_match[] = {
