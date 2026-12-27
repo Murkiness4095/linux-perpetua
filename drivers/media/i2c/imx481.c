@@ -54,10 +54,6 @@
 #define IMX481_INCLK_CORAL	24000000
 #define IMX481_INCLK_CEPHEUS	19200000
 
-#define IMX481_VANA_MIN_UV	2850000
-#define IMX481_VANA_MAX_UV	2850000
-#define IMX481_VDIG_LOAD_UA	1100000
-
 /* CSI2 HW configuration */
 #define IMX481_NUM_DATA_LANES	4
 
@@ -854,25 +850,16 @@ static int imx481_power_on(struct device *dev)
 	if (ret)
 		return ret;
 
-	ret = regulator_set_voltage(imx481->vana, IMX481_VANA_MIN_UV,
-				    IMX481_VANA_MAX_UV);
-	if (ret)
-		goto error_auxiliary;
-
 	ret = regulator_enable(imx481->vana);
 	if (ret)
-		goto error_vana_voltage;
+		goto error_auxiliary;
 
 	gpiod_set_value_cansleep(imx481->vana_enable_gpio, 1);
 	usleep_range(1000, 2000);
 
-	ret = regulator_set_load(imx481->vdig, IMX481_VDIG_LOAD_UA);
-	if (ret)
-		goto error_vana;
-
 	ret = regulator_enable(imx481->vdig);
 	if (ret)
-		goto error_vdig_load;
+		goto error_vana;
 	usleep_range(1000, 2000);
 
 	ret = regulator_enable(imx481->vio);
@@ -896,13 +883,9 @@ error_vio:
 	regulator_disable(imx481->vio);
 error_vdig:
 	regulator_disable(imx481->vdig);
-error_vdig_load:
-	regulator_set_load(imx481->vdig, 0);
 error_vana:
 	gpiod_set_value_cansleep(imx481->vana_enable_gpio, 0);
 	regulator_disable(imx481->vana);
-error_vana_voltage:
-	regulator_set_voltage(imx481->vana, 0, IMX481_VANA_MAX_UV);
 error_auxiliary:
 	regulator_bulk_disable(ARRAY_SIZE(imx481->auxiliary), imx481->auxiliary);
 
@@ -924,10 +907,8 @@ static int imx481_power_off(struct device *dev)
 	clk_disable_unprepare(imx481->inclk);
 	regulator_disable(imx481->vio);
 	regulator_disable(imx481->vdig);
-	regulator_set_load(imx481->vdig, 0);
 	gpiod_set_value_cansleep(imx481->vana_enable_gpio, 0);
 	regulator_disable(imx481->vana);
-	regulator_set_voltage(imx481->vana, 0, IMX481_VANA_MAX_UV);
 	regulator_bulk_disable(ARRAY_SIZE(imx481->auxiliary), imx481->auxiliary);
 
 	return 0;
