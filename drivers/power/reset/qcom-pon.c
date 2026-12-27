@@ -12,6 +12,11 @@
 #include <linux/reboot-mode.h>
 #include <linux/regmap.h>
 
+#define PON_GEN2_PS_HOLD_RST_CTL	0x5a
+#define PON_GEN2_PS_HOLD_RST_CTL2	0x5b
+#define PON_PS_HOLD_TYPE_MASK		GENMASK(3, 0)
+#define PON_PS_HOLD_SHUTDOWN		0x04
+#define PON_PS_HOLD_RESET_EN		BIT(7)
 #define PON_SOFT_RB_SPARE		0x8f
 
 #define GEN1_REASON_SHIFT		2
@@ -24,8 +29,39 @@ struct qcom_pon {
 	struct regmap *regmap;
 	u32 baseaddr;
 	struct reboot_mode_driver reboot_mode;
+	struct notifier_block poweroff_nb;
 	long reason_shift;
 };
+
+static int qcom_pon_prepare_poweroff(struct notifier_block *nb,
+				     unsigned long action, void *data)
+{
+	struct qcom_pon *pon = container_of(nb, struct qcom_pon, poweroff_nb);
+	u32 ctl = pon->baseaddr + PON_GEN2_PS_HOLD_RST_CTL;
+	u32 enable = pon->baseaddr + PON_GEN2_PS_HOLD_RST_CTL2;
+	int ret, enable_ret;
+
+	if (action != SYS_POWER_OFF)
+		return NOTIFY_DONE;
+
+	ret = regmap_clear_bits(pon->regmap, enable, PON_PS_HOLD_RESET_EN);
+	if (ret)
+		goto report;
+
+	/* The PON needs ten sleep-clock cycles with the reset disabled. */
+	usleep_range(500, 600);
+	ret = regmap_update_bits(pon->regmap, ctl, PON_PS_HOLD_TYPE_MASK,
+				 PON_PS_HOLD_SHUTDOWN);
+	enable_ret = regmap_set_bits(pon->regmap, enable, PON_PS_HOLD_RESET_EN);
+	if (!ret)
+		ret = enable_ret;
+
+report:
+	if (ret)
+		dev_err(pon->dev, "failed to prepare PMIC power off: %d\n", ret);
+
+	return NOTIFY_DONE;
+}
 
 static int qcom_pon_reboot_mode_write(struct reboot_mode_driver *reboot,
 				    unsigned int magic)
@@ -78,6 +114,15 @@ static int qcom_pon_probe(struct platform_device *pdev)
 			dev_err(&pdev->dev, "can't register reboot mode\n");
 			return error;
 		}
+	}
+
+	if (of_device_is_compatible(pon->dev->of_node, "qcom,pm8998-pon") &&
+	    of_property_read_bool(pon->dev->of_node, "system-power-controller")) {
+		pon->poweroff_nb.notifier_call = qcom_pon_prepare_poweroff;
+		error = devm_register_reboot_notifier(pon->dev, &pon->poweroff_nb);
+		if (error)
+			return dev_err_probe(pon->dev, error,
+					     "failed to register power-off preparation\n");
 	}
 
 	platform_set_drvdata(pdev, pon);
