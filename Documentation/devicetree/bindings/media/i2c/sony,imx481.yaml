@@ -28,6 +28,8 @@ properties:
 
   clock-frequency:
     description: Frequency of the input clock in Hz.
+    enum: [19200000, 24000000]
+    default: 24000000
 
   vana-supply:
     description: Analogue power supply.
