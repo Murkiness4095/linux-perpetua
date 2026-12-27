@@ -12,13 +12,11 @@
 #include <linux/unaligned.h>
 
 #define PM8150B_FG_MONOTONIC_SOC	0x009
-#define PM8150B_FG_TEMP_STATUS	0x106
-#define PM8150B_FG_TEMP_AVAILABLE	BIT(0)
 #define PM8150B_FG_VOLTAGE	0x1a0
 #define PM8150B_FG_CURRENT	0x1a2
 #define PM8150B_FG_RR_STATUS	0x210
 #define PM8150B_FG_BATT_MISSING	BIT(0)
-#define PM8150B_FG_TEMP		0x288
+#define PM8150B_FG_RR_TEMP	0x288
 
 struct pm8150b_fg {
 	struct regmap *regmap;
@@ -48,22 +46,20 @@ static int pm8150b_fg_get_property(struct power_supply *psy,
 
 	switch (prop) {
 	case POWER_SUPPLY_PROP_PRESENT:
+	case POWER_SUPPLY_PROP_TEMP:
 		ret = regmap_read(fg->regmap, fg->base + PM8150B_FG_RR_STATUS,
 				  &status);
 		if (ret)
 			return ret;
 
-		val->intval = !(status & PM8150B_FG_BATT_MISSING);
-		return 0;
-	case POWER_SUPPLY_PROP_TEMP:
-		ret = regmap_read(fg->regmap, fg->base + PM8150B_FG_TEMP_STATUS,
-				  &status);
-		if (ret)
-			return ret;
-		if (!(status & PM8150B_FG_TEMP_AVAILABLE))
+		if (prop == POWER_SUPPLY_PROP_PRESENT) {
+			val->intval = !(status & PM8150B_FG_BATT_MISSING);
+			return 0;
+		}
+		if (status & PM8150B_FG_BATT_MISSING)
 			return -ENODATA;
 
-		reg = PM8150B_FG_TEMP;
+		reg = PM8150B_FG_RR_TEMP;
 		break;
 	case POWER_SUPPLY_PROP_CAPACITY:
 		reg = PM8150B_FG_MONOTONIC_SOC;
@@ -96,8 +92,8 @@ static int pm8150b_fg_get_property(struct power_supply *psy,
 		val->intval = div_u64((u64)pm8150b_fg_voltage_uv(raw) *
 				      abs(pm8150b_fg_current_ua(raw + 2)), 1000000);
 	} else if (prop == POWER_SUPPLY_PROP_TEMP) {
-		/* A signed 10-bit sample in quarters of a degree Celsius. */
-		val->intval = sign_extend32(get_unaligned_le16(raw), 9) * 10 / 4;
+		/* RRADC reports whole degrees; power_supply uses tenths. */
+		val->intval = sign_extend32(get_unaligned_le16(raw), 9) * 10;
 	} else {
 		int current_ua = pm8150b_fg_current_ua(raw);
 
