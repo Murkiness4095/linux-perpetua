@@ -220,6 +220,17 @@
 		regulator-max-microvolt = <3700000>;
 	};
 
+	cam_vio: regulator-cam-vio {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_vio";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&tlmm 132 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <135>;
+		vin-supply = <&vreg_s4a_1p8>;
+	};
+
 	/* S4 is modeled as a fixed regulator in vendor sources */
 	vreg_s4a_1p8: pm8150-s4-regulator {
 		compatible = "regulator-fixed";
@@ -375,7 +386,7 @@
 
 		vreg_l17a_3p0: ldo17 {
 			regulator-min-microvolt = <2856000>;
-			regulator-max-microvolt = <3008000>;
+			regulator-max-microvolt = <3000000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 			regulator-name = "pm8150_l17a_3p0";
 		};
@@ -1246,5 +1257,71 @@
 	dai@16 {
 		reg = <QUATERNARY_MI2S_RX>;
 		qcom,sd-lines = <0>;
+	};
+};
+
+&camss {
+	status = "okay";
+};
+
+&cci0 {
+	status = "okay";
+};
+
+&cci0_i2c0 {
+	camera@1a {
+		compatible = "sony,imx481";
+		reg = <0x1a>;
+
+		clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		clock-frequency = <19200000>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&cam_mclk0_default>;
+		pinctrl-1 = <&cam_mclk0_sleep>;
+
+		orientation = <1>;
+		rotation = <90>;
+		reset-gpios = <&tlmm 28 GPIO_ACTIVE_LOW>;
+		vana-enable-gpios = <&tlmm 94 GPIO_ACTIVE_HIGH>;
+		vana-supply = <&vreg_bob>;
+		vdig-supply = <&vreg_l17a_3p0>;
+		vio-supply = <&cam_vio>;
+
+		port {
+			imx481_out: endpoint {
+				clock-lanes = <0>;
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <654075000>;
+				remote-endpoint = <&csiphy0_in>;
+			};
+		};
+	};
+};
+
+&csiphy0 {
+	vdda-phy-supply = <&vreg_l5a_0p875>;
+	vdda-pll-supply = <&vreg_l3c_1p2>;
+	status = "okay";
+};
+
+&csiphy0_in {
+	clock-lanes = <0>;
+	data-lanes = <1 2 3 4>;
+	remote-endpoint = <&imx481_out>;
+};
+
+&tlmm {
+	cam_mclk0_default: cam-mclk0-default-state {
+		pins = "gpio13";
+		function = "cam_mclk";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_mclk0_sleep: cam-mclk0-sleep-state {
+		pins = "gpio13";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
 	};
 };
