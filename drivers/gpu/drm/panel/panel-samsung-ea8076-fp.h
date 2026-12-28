@@ -31,9 +31,10 @@ static int ea8076_fp_off_locked(struct ea8076_fp *fp)
 	dsi = ctx->dsi;
 	seq = (struct mipi_dsi_multi_context) { .dsi = dsi };
 	flags = dsi->mode_flags;
-	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
-	mipi_dsi_dcs_write_seq_multi(&seq, MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20);
+	/* Stock exit uses HS for the HBM transition and waits for it to settle. */
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	mipi_dsi_dcs_write_seq_multi(&seq, MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20);
+	mipi_dsi_msleep(&seq, 16);
 	mipi_dsi_dcs_write_seq_multi(&seq, MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
 				     ctx->bl_pending >> 8, ctx->bl_pending & 0xff);
 	dsi->mode_flags = flags;
@@ -66,6 +67,7 @@ static int ea8076_fp_on_locked(struct ea8076_fp *fp)
 	mipi_dsi_dcs_write_seq_multi(&seq, 0xb7, 0xc9);
 	mipi_dsi_dcs_write_seq_multi(&seq, 0xf0, 0xa5, 0xa5);
 	mipi_dsi_dcs_write_seq_multi(&seq, MIPI_DCS_WRITE_CONTROL_DISPLAY, 0xe0);
+	mipi_dsi_msleep(&seq, 16);
 	dsi->mode_flags = flags;
 	if (seq.accum_err) {
 		ea8076_fp_off_locked(fp);
