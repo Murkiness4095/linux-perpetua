@@ -19,6 +19,7 @@ static int ea8076_fp_off_locked(struct ea8076_fp *fp)
 	struct mipi_dsi_multi_context seq;
 	struct mipi_dsi_device *dsi;
 	unsigned long flags;
+	u8 brightness[3];
 
 	cancel_delayed_work(&fp->timeout);
 	if (!fp->active)
@@ -35,8 +36,10 @@ static int ea8076_fp_off_locked(struct ea8076_fp *fp)
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 	mipi_dsi_dcs_write_seq_multi(&seq, MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20);
 	mipi_dsi_msleep(&seq, 16);
-	mipi_dsi_dcs_write_seq_multi(&seq, MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
-				     ctx->bl_pending >> 8, ctx->bl_pending & 0xff);
+	brightness[0] = MIPI_DCS_SET_DISPLAY_BRIGHTNESS;
+	brightness[1] = ctx->bl_pending >> 8;
+	brightness[2] = ctx->bl_pending & 0xff;
+	mipi_dsi_dcs_write_buffer_multi(&seq, brightness, sizeof(brightness));
 	dsi->mode_flags = flags;
 	if (seq.accum_err) {
 		mod_delayed_work(system_wq, &fp->timeout, msecs_to_jiffies(1000));
