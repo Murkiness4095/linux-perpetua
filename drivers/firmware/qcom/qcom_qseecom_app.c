@@ -153,7 +153,10 @@ static int qseecom_image_segments(const struct firmware *mdt, u32 *count)
 		const struct elf32_hdr *header = (const void *)mdt->data;
 
 		if (mdt->size < sizeof(*header) ||
-		    header->e_phentsize != sizeof(struct elf32_phdr))
+		    header->e_phentsize != sizeof(struct elf32_phdr) ||
+		    header->e_phoff > mdt->size ||
+		    header->e_phnum > (mdt->size - header->e_phoff) /
+				       header->e_phentsize)
 			return -EINVAL;
 		*count = header->e_phnum;
 		break;
@@ -162,7 +165,10 @@ static int qseecom_image_segments(const struct firmware *mdt, u32 *count)
 		const struct elf64_hdr *header = (const void *)mdt->data;
 
 		if (mdt->size < sizeof(*header) ||
-		    header->e_phentsize != sizeof(struct elf64_phdr))
+		    header->e_phentsize != sizeof(struct elf64_phdr) ||
+		    header->e_phoff > mdt->size ||
+		    header->e_phnum > (mdt->size - header->e_phoff) /
+				       header->e_phentsize)
 			return -EINVAL;
 		*count = header->e_phnum;
 		break;
@@ -181,7 +187,7 @@ static int qseecom_load_image(const char *name, void **image,
 	const struct firmware *segments[QSEECOM_MAX_SEGMENTS] = {};
 	char filename[QCOM_QSEECOM_APP_NAME_MAX + 5];
 	size_t total, offset;
-	u32 count, i;
+	u32 count, i, loaded = 0;
 	int ret;
 
 	*image = NULL;
@@ -214,6 +220,7 @@ static int qseecom_load_image(const char *name, void **image,
 		ret = request_firmware(&segments[i], filename, &qseecom_pdev->dev);
 		if (ret)
 			goto out_segments;
+		loaded = i + 1;
 		if (segments[i]->size > QSEECOM_MAX_IMAGE_SIZE - total) {
 			ret = -EFBIG;
 			goto out_segments;
@@ -237,8 +244,8 @@ static int qseecom_load_image(const char *name, void **image,
 	ret = 0;
 
 out_segments:
-	while (i--)
-		release_firmware(segments[i]);
+	while (loaded)
+		release_firmware(segments[--loaded]);
 	if (ret && *image) {
 		kvfree(*image);
 		*image = NULL;
