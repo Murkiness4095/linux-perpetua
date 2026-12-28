@@ -2506,8 +2506,8 @@ EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_send);
  *
  * QSEE only accepts an image in its own heap, which the board describes as a
  * memory-region and hands to the SCM, and only at a 4 MiB aligned address.
- * The tzmem pool is that memory; the alignment is checked rather than assumed
- * so a pool layout change fails the load loudly instead of in the TZ.
+ * The tzmem allocator reserves the image at that physical alignment rather
+ * than depending on the order of earlier SCM allocations.
  */
 
 /**
@@ -2534,7 +2534,8 @@ int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len, size_t img_len,
 	if (!img_len || mdt_len > img_len)
 		return -EINVAL;
 
-	buf = qcom_tzmem_alloc(__scm->mempool, ALIGN(img_len, SZ_4M), GFP_KERNEL);
+	buf = qcom_tzmem_alloc_aligned(__scm->mempool, ALIGN(img_len, SZ_4M),
+				       SZ_4M, GFP_KERNEL);
 	if (!buf)
 		return -ENOMEM;
 	memcpy(buf, img, img_len);
@@ -3152,8 +3153,11 @@ MODULE_PARM_DESC(minidump_dest, "Minidump SRAM destination: usb (default) or sto
 static int qcom_scm_probe(struct platform_device *pdev)
 {
 	struct qcom_tzmem_pool_config pool_config;
+	struct device_node *qseecom_mem;
+	struct resource qseecom_res;
 	struct qcom_scm *scm;
 	int irq, ret;
+	int qseecom_index;
 	int i;
 
 	scm = devm_kzalloc(&pdev->dev, sizeof(*scm), GFP_KERNEL);
@@ -3223,11 +3227,21 @@ static int qcom_scm_probe(struct platform_device *pdev)
 	 * for trusted-application images) loads images; other devices keep
 	 * the small pool.
 	 */
-	if (of_property_match_string(scm->dev->of_node, "memory-region-names",
-				     "qseecom") >= 0)
-		pool_config.max_size = SZ_8M;
-	else
+	qseecom_index = of_property_match_string(scm->dev->of_node,
+						"memory-region-names", "qseecom");
+	if (qseecom_index >= 0) {
+		qseecom_mem = of_parse_phandle(scm->dev->of_node, "memory-region",
+					       qseecom_index);
+		if (qseecom_mem) {
+			if (!of_address_to_resource(qseecom_mem, 0, &qseecom_res))
+				pool_config.max_size = resource_size(&qseecom_res);
+			of_node_put(qseecom_mem);
+		}
+		if (!pool_config.max_size)
+			pool_config.max_size = SZ_8M;
+	} else {
 		pool_config.max_size = SZ_256K;
+	}
 
 	scm->mempool = devm_qcom_tzmem_pool_new(scm->dev, &pool_config);
 	if (IS_ERR(scm->mempool)) {

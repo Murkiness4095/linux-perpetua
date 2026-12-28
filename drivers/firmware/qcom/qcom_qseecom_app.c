@@ -51,14 +51,19 @@ struct qcom_qseecom_listener {
 };
 
 struct qcom_qseecom_file {
-	/* Protects listener and started-application state for this file */
-	struct mutex lock;
+	/* Application start/stop is independent from listener service calls. */
+	struct mutex app_lock;
+	struct mutex listener_lock;
 	struct qcom_qseecom_listener *listener;
 	u32 app_id;
 };
 
 static struct qcom_tzmem_pool *qseecom_pool;
 static struct platform_device *qseecom_pdev;
+static DEFINE_MUTEX(qseecom_state_lock);
+static DECLARE_WAIT_QUEUE_HEAD(qseecom_state_wq);
+static unsigned int qseecom_open_count;
+static bool qseecom_removing;
 static DEFINE_MUTEX(qseecom_listeners_lock);
 static LIST_HEAD(qseecom_listeners);
 
@@ -258,15 +263,31 @@ out_mdt:
 static int qseecom_app_open(struct inode *inode, struct file *file)
 {
 	struct qcom_qseecom_file *priv;
+	int ret = 0;
 
 	if (!capable(CAP_SYS_ADMIN))
 		return -EPERM;
 
-	priv = kzalloc_obj(*priv);
-	if (!priv)
-		return -ENOMEM;
+	mutex_lock(&qseecom_state_lock);
+	if (!qseecom_pool || qseecom_removing)
+		ret = -ENODEV;
+	else
+		qseecom_open_count++;
+	mutex_unlock(&qseecom_state_lock);
+	if (ret)
+		return ret;
 
-	mutex_init(&priv->lock);
+	priv = kzalloc_obj(*priv);
+	if (!priv) {
+		mutex_lock(&qseecom_state_lock);
+		qseecom_open_count--;
+		wake_up_all(&qseecom_state_wq);
+		mutex_unlock(&qseecom_state_lock);
+		return -ENOMEM;
+	}
+
+	mutex_init(&priv->app_lock);
+	mutex_init(&priv->listener_lock);
 	file->private_data = priv;
 	return 0;
 }
@@ -280,12 +301,16 @@ static int qseecom_app_release(struct inode *inode, struct file *file)
 	if (!priv)
 		return 0;
 
+	mutex_lock(&priv->app_lock);
 	if (priv->app_id) {
 		qcom_scm_qseecom_app_shutdown(priv->app_id);
 		priv->app_id = 0;
 	}
+	mutex_unlock(&priv->app_lock);
 
+	mutex_lock(&priv->listener_lock);
 	l = priv->listener;
+	priv->listener = NULL;
 	if (l) {
 		mutex_lock(&qseecom_listeners_lock);
 		list_del_init(&l->node);
@@ -306,8 +331,13 @@ static int qseecom_app_release(struct inode *inode, struct file *file)
 		qcom_scm_qseecom_listener_unregister(l->id);
 		kref_put(&l->refcount, qseecom_listener_free);
 	}
+	mutex_unlock(&priv->listener_lock);
 
 	kfree(priv);
+	mutex_lock(&qseecom_state_lock);
+	qseecom_open_count--;
+	wake_up_all(&qseecom_state_wq);
+	mutex_unlock(&qseecom_state_lock);
 	return 0;
 }
 
@@ -352,7 +382,7 @@ static long qseecom_ioc_start(struct qcom_qseecom_file *priv, void __user *argp)
 	if (!len || len == sizeof(start.name))
 		return -EINVAL;
 
-	mutex_lock(&priv->lock);
+	mutex_lock(&priv->app_lock);
 	if (priv->app_id) {
 		ret = -EBUSY;
 		goto out_unlock;
@@ -378,7 +408,7 @@ static long qseecom_ioc_start(struct qcom_qseecom_file *priv, void __user *argp)
 	}
 
 out_unlock:
-	mutex_unlock(&priv->lock);
+	mutex_unlock(&priv->app_lock);
 	return ret;
 }
 
@@ -392,7 +422,7 @@ static long qseecom_ioc_stop(struct qcom_qseecom_file *priv, void __user *argp)
 	if (stop.reserved)
 		return -EINVAL;
 
-	mutex_lock(&priv->lock);
+	mutex_lock(&priv->app_lock);
 	if (!priv->app_id || stop.app_id != priv->app_id) {
 		ret = -EINVAL;
 		goto out_unlock;
@@ -402,7 +432,7 @@ static long qseecom_ioc_stop(struct qcom_qseecom_file *priv, void __user *argp)
 		priv->app_id = 0;
 
 out_unlock:
-	mutex_unlock(&priv->lock);
+	mutex_unlock(&priv->app_lock);
 	return ret;
 }
 
@@ -466,15 +496,15 @@ static long qseecom_ioc_register_listener(struct qcom_qseecom_file *priv,
 	    reg.buf_size > QCOM_QSEECOM_MAX_LISTENER_BUF)
 		return -EINVAL;
 
-	mutex_lock(&priv->lock);
+	mutex_lock(&priv->listener_lock);
 	if (priv->listener) {
-		mutex_unlock(&priv->lock);
+		mutex_unlock(&priv->listener_lock);
 		return -EBUSY;
 	}
 
 	l = kzalloc_obj(*l);
 	if (!l) {
-		mutex_unlock(&priv->lock);
+		mutex_unlock(&priv->listener_lock);
 		return -ENOMEM;
 	}
 
@@ -491,7 +521,7 @@ static long qseecom_ioc_register_listener(struct qcom_qseecom_file *priv,
 			ret = PTR_ERR(l->pool);
 			l->pool = NULL;
 			kfree(l);
-			mutex_unlock(&priv->lock);
+			mutex_unlock(&priv->listener_lock);
 			return ret;
 		}
 	}
@@ -499,7 +529,7 @@ static long qseecom_ioc_register_listener(struct qcom_qseecom_file *priv,
 	if (!l->buf) {
 		qcom_tzmem_pool_free(l->pool);
 		kfree(l);
-		mutex_unlock(&priv->lock);
+		mutex_unlock(&priv->listener_lock);
 		return -ENOMEM;
 	}
 	memset(l->buf, 0, l->alloc_size);
@@ -516,7 +546,7 @@ static long qseecom_ioc_register_listener(struct qcom_qseecom_file *priv,
 		if (iter->id == reg.listener_id) {
 			mutex_unlock(&qseecom_listeners_lock);
 			kref_put(&l->refcount, qseecom_listener_free);
-			mutex_unlock(&priv->lock);
+			mutex_unlock(&priv->listener_lock);
 			return -EEXIST;
 		}
 	}
@@ -525,7 +555,7 @@ static long qseecom_ioc_register_listener(struct qcom_qseecom_file *priv,
 	if (ret) {
 		mutex_unlock(&qseecom_listeners_lock);
 		kref_put(&l->refcount, qseecom_listener_free);
-		mutex_unlock(&priv->lock);
+		mutex_unlock(&priv->listener_lock);
 		return ret;
 	}
 
@@ -533,7 +563,7 @@ static long qseecom_ioc_register_listener(struct qcom_qseecom_file *priv,
 	mutex_unlock(&qseecom_listeners_lock);
 
 	priv->listener = l;
-	mutex_unlock(&priv->lock);
+	mutex_unlock(&priv->listener_lock);
 	return 0;
 }
 
@@ -548,18 +578,18 @@ static long qseecom_ioc_listener_wait(struct qcom_qseecom_file *priv,
 	if (copy_from_user(&io, argp, sizeof(io)))
 		return -EFAULT;
 
-	mutex_lock(&priv->lock);
+	mutex_lock(&priv->listener_lock);
 	l = priv->listener;
 	if (!l) {
-		mutex_unlock(&priv->lock);
+		mutex_unlock(&priv->listener_lock);
 		return -EINVAL;
 	}
 	if (io.buf_size != l->size) {
-		mutex_unlock(&priv->lock);
+		mutex_unlock(&priv->listener_lock);
 		return -EINVAL;
 	}
 	kref_get(&l->refcount);
-	mutex_unlock(&priv->lock);
+	mutex_unlock(&priv->listener_lock);
 
 	ret = wait_event_interruptible(l->req_wq,
 				       READ_ONCE(l->req_pending) ||
@@ -610,14 +640,14 @@ static long qseecom_ioc_listener_reply(struct qcom_qseecom_file *priv,
 	if (copy_from_user(&io, argp, sizeof(io)))
 		return -EFAULT;
 
-	mutex_lock(&priv->lock);
+	mutex_lock(&priv->listener_lock);
 	l = priv->listener;
 	if (!l || io.buf_size != l->size) {
-		mutex_unlock(&priv->lock);
+		mutex_unlock(&priv->listener_lock);
 		return -EINVAL;
 	}
 	kref_get(&l->refcount);
-	mutex_unlock(&priv->lock);
+	mutex_unlock(&priv->listener_lock);
 
 	spin_lock_irqsave(&l->lock, flags);
 	if (l->closing || !l->in_flight) {
@@ -696,18 +726,29 @@ static int qcom_qseecom_app_probe(struct platform_device *pdev)
 	if (IS_ERR(qseecom_pool))
 		return PTR_ERR(qseecom_pool);
 
-	ret = misc_register(&qseecom_app_miscdev);
-	if (ret)
-		return ret;
+	mutex_lock(&qseecom_state_lock);
 	qseecom_pdev = pdev;
-	return 0;
+	qseecom_removing = false;
+	ret = misc_register(&qseecom_app_miscdev);
+	if (ret) {
+		qseecom_pdev = NULL;
+		qseecom_pool = NULL;
+	}
+	mutex_unlock(&qseecom_state_lock);
+	return ret;
 }
 
 static void qcom_qseecom_app_remove(struct platform_device *pdev)
 {
 	misc_deregister(&qseecom_app_miscdev);
+	mutex_lock(&qseecom_state_lock);
+	qseecom_removing = true;
+	mutex_unlock(&qseecom_state_lock);
+	wait_event(qseecom_state_wq, qseecom_open_count == 0);
+	mutex_lock(&qseecom_state_lock);
 	qseecom_pdev = NULL;
 	qseecom_pool = NULL;
+	mutex_unlock(&qseecom_state_lock);
 }
 
 static struct platform_driver qcom_qseecom_app_driver = {

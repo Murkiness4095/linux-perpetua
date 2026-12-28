@@ -56,6 +56,8 @@ devm_qcom_tzmem_pool_new(struct device *dev,
 			 const struct qcom_tzmem_pool_config *config);
 
 void *qcom_tzmem_alloc(struct qcom_tzmem_pool *pool, size_t size, gfp_t gfp);
+void *qcom_tzmem_alloc_aligned(struct qcom_tzmem_pool *pool, size_t size,
+			       size_t align, gfp_t gfp);
 void qcom_tzmem_free(void *ptr);
 
 DEFINE_FREE(qcom_tzmem, void *, if (_T) qcom_tzmem_free(_T))
