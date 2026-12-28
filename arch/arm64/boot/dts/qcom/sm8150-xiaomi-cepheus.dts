@@ -1282,6 +1282,12 @@
 	data-lanes = <1 2 3 4>;
 };
 
+&camss_csi2_in {
+	bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+	clock-lanes = <0>;
+	data-lanes = <1 2 3 4>;
+};
+
 &cci0 {
 	status = "okay";
 };
@@ -1324,6 +1330,41 @@
 	};
 };
 
+&cci1 {
+	status = "okay";
+};
+
+&cci1_i2c1 {
+	camera@2d {
+		compatible = "samsung,s5k3t1";
+		reg = <0x2d>;
+
+		clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clock-rates = <19200000>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&cam_mclk2_default>;
+		pinctrl-1 = <&cam_mclk2_sleep>;
+
+		orientation = <0>;
+		rotation = <90>;
+		reset-gpios = <&tlmm 54 GPIO_ACTIVE_LOW>;
+		vana-enable-gpios = <&tlmm 118 GPIO_ACTIVE_HIGH>;
+		vdda-supply = <&vreg_bob>;
+		vddd-supply = <&vreg_l17a_3p0>;
+		vddio-supply = <&cam_vio>;
+
+		port {
+			s5k3t1_out: endpoint {
+				clock-lanes = <0>;
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <300000000>;
+				remote-endpoint = <&csiphy2_in>;
+			};
+		};
+	};
+};
+
 &csiphy0 {
 	vdda-phy-supply = <&vreg_l5a_0p875>;
 	vdda-pll-supply = <&vreg_l3c_1p2>;
@@ -1336,7 +1377,33 @@
 	remote-endpoint = <&imx481_out>;
 };
 
+&csiphy2 {
+	vdda-phy-supply = <&vreg_l5a_0p875>;
+	vdda-pll-supply = <&vreg_l3c_1p2>;
+	status = "okay";
+};
+
+&csiphy2_in {
+	clock-lanes = <0>;
+	data-lanes = <1 2 3 4>;
+	remote-endpoint = <&s5k3t1_out>;
+};
+
 &tlmm {
+	cam_mclk2_default: cam-mclk2-default-state {
+		pins = "gpio15";
+		function = "cam_mclk";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_mclk2_sleep: cam-mclk2-sleep-state {
+		pins = "gpio15";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
 	cam_mclk0_default: cam-mclk0-default-state {
 		pins = "gpio13";
 		function = "cam_mclk";
