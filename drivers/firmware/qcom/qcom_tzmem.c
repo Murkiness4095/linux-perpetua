@@ -403,13 +403,13 @@ static void *qcom_tzmem_alloc_internal(struct qcom_tzmem_pool *pool,
 	phys_addr_t paddr, aligned;
 	int ret;
 
-	if (!size)
-		return NULL;
-	if (align && size > SIZE_MAX - align + PAGE_SIZE)
+	if (!size || size > SIZE_MAX - (PAGE_SIZE - 1))
 		return NULL;
 
 	size = PAGE_ALIGN(size);
-	alloc_size = align ? PAGE_ALIGN(size + align - PAGE_SIZE) : size;
+	if (align && size > SIZE_MAX - (align - PAGE_SIZE))
+		return NULL;
+	alloc_size = align ? size + align - PAGE_SIZE : size;
 
 	struct qcom_tzmem_chunk *chunk __free(kfree) = kzalloc_obj(*chunk, gfp);
 	if (!chunk)
