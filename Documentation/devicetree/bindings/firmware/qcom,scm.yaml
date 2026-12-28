@@ -120,7 +120,7 @@ properties:
     description:
       Name for each region in memory-region. A region named "qseecom" is
       the SCM's heap for QSEECOM shared buffers and trusted-application
-      images; the SCM grows its memory pool to cover it.
+      images; the SCM uses a dedicated pool for the aligned images.
     items:
       - const: qseecom
     maxItems: 1

@@ -32,6 +32,7 @@
 #include <linux/uaccess.h>
 
 struct tee_fp_data {
+	unsigned int reset_us;
 	unsigned int settle_us;
 	bool retain_in_suspend;
 };
@@ -39,8 +40,7 @@ struct tee_fp_data {
 struct tee_fp {
 	struct device *dev;
 	struct miscdevice misc;
-	unsigned int settle_us; /* After reset is released. */
-	bool retain_in_suspend;
+	const struct tee_fp_data *data;
 	struct mutex lock; /* Serializes control, close and removal. */
 	struct kref ref;
 	struct gpio_desc *reset, *interrupt;
@@ -61,11 +61,10 @@ static void tee_fp_free(struct kref *ref)
 
 static void tee_fp_reset(struct tee_fp *fp)
 {
-	/* Physical low for 10 ms, then high while the sensor settles. */
 	gpiod_set_value_cansleep(fp->reset, 1);
-	usleep_range(10000, 10100);
+	usleep_range(fp->data->reset_us, fp->data->reset_us + 100);
 	gpiod_set_value_cansleep(fp->reset, 0);
-	usleep_range(fp->settle_us, fp->settle_us + 1000);
+	usleep_range(fp->data->settle_us, fp->data->settle_us + 1000);
 	fp->reset_sequence++;
 }
 
@@ -253,7 +252,6 @@ static const struct file_operations tee_fp_fops = {
 static int tee_fp_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
-	const struct tee_fp_data *data = device_get_match_data(dev);
 	struct tee_fp *fp;
 	int ret;
 
@@ -265,8 +263,7 @@ static int tee_fp_probe(struct platform_device *pdev)
 	kref_init(&fp->ref);
 	init_waitqueue_head(&fp->wait);
 	atomic_set(&fp->sequence, 0);
-	fp->settle_us = data->settle_us;
-	fp->retain_in_suspend = data->retain_in_suspend;
+	fp->data = device_get_match_data(dev);
 	fp->reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(fp->reset)) {
 		ret = PTR_ERR(fp->reset);
@@ -341,7 +338,7 @@ static int tee_fp_suspend(struct device *dev)
 
 	mutex_lock(&fp->lock);
 	if (fp->powered) {
-		if (!fp->retain_in_suspend) {
+		if (!fp->data->retain_in_suspend) {
 			/* Retained sensor sleep and wake-on-finger need separate validation. */
 			ret = -EBUSY;
 		} else if (device_may_wakeup(dev)) {
@@ -386,12 +383,19 @@ static int tee_fp_resume(struct device *dev)
 static DEFINE_SIMPLE_DEV_PM_OPS(tee_fp_pm_ops, tee_fp_suspend, tee_fp_resume);
 
 static const struct tee_fp_data tee_fp_5ms_retain_data = {
+	.reset_us = 10000,
 	.settle_us = 5000,
 	.retain_in_suspend = true,
 };
 
 static const struct tee_fp_data tee_fp_10ms_data = {
+	.reset_us = 10000,
 	.settle_us = 10000,
+};
+
+static const struct tee_fp_data tee_fp_cepheus_data = {
+	.reset_us = 3000,
+	.settle_us = 3000,
 };
 
 static const struct of_device_id tee_fp_of_match[] = {
@@ -406,6 +410,7 @@ static const struct of_device_id tee_fp_of_match[] = {
 	{ .compatible = "goodix,g7-udfps", .data = &tee_fp_10ms_data },
 	{ .compatible = "goodix,gum5228", .data = &tee_fp_5ms_retain_data },
 	{ .compatible = "jiiov,jv0307", .data = &tee_fp_10ms_data },
+	{ .compatible = "xiaomi,cepheus-goodix-fingerprint", .data = &tee_fp_cepheus_data },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, tee_fp_of_match);

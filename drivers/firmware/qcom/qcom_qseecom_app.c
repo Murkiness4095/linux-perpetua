@@ -6,6 +6,8 @@
 
 #include <linux/capability.h>
 #include <linux/errno.h>
+#include <linux/elf.h>
+#include <linux/firmware.h>
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/firmware/qcom/qcom_tzmem.h>
 #include <linux/fs.h>
@@ -25,6 +27,8 @@
 #include <uapi/linux/qcom_qseecom.h>
 
 #define QSEECOM_LISTENER_TIMEOUT	(10 * HZ)
+#define QSEECOM_MAX_SEGMENTS	64
+#define QSEECOM_MAX_IMAGE_SIZE	SZ_8M
 
 struct qcom_qseecom_listener {
 	struct list_head node;
@@ -47,12 +51,14 @@ struct qcom_qseecom_listener {
 };
 
 struct qcom_qseecom_file {
-	/* Protects listener registration state for this file */
+	/* Protects listener and started-application state for this file */
 	struct mutex lock;
 	struct qcom_qseecom_listener *listener;
+	u32 app_id;
 };
 
 static struct qcom_tzmem_pool *qseecom_pool;
+static struct platform_device *qseecom_pdev;
 static DEFINE_MUTEX(qseecom_listeners_lock);
 static LIST_HEAD(qseecom_listeners);
 
@@ -137,6 +143,111 @@ static int qseecom_dispatch_listener(u32 listener_id, void *ctx)
 	return ret;
 }
 
+static int qseecom_image_segments(const struct firmware *mdt, u32 *count)
+{
+	if (mdt->size < EI_NIDENT || memcmp(mdt->data, ELFMAG, SELFMAG))
+		return -EINVAL;
+
+	switch (mdt->data[EI_CLASS]) {
+	case ELFCLASS32: {
+		const struct elf32_hdr *header = (const void *)mdt->data;
+
+		if (mdt->size < sizeof(*header) ||
+		    header->e_phentsize != sizeof(struct elf32_phdr))
+			return -EINVAL;
+		*count = header->e_phnum;
+		break;
+	}
+	case ELFCLASS64: {
+		const struct elf64_hdr *header = (const void *)mdt->data;
+
+		if (mdt->size < sizeof(*header) ||
+		    header->e_phentsize != sizeof(struct elf64_phdr))
+			return -EINVAL;
+		*count = header->e_phnum;
+		break;
+	}
+	default:
+		return -EINVAL;
+	}
+
+	return *count && *count <= QSEECOM_MAX_SEGMENTS ? 0 : -EINVAL;
+}
+
+static int qseecom_load_image(const char *name, void **image,
+			      size_t *mdt_len, size_t *image_len)
+{
+	const struct firmware *mdt = NULL;
+	const struct firmware *segments[QSEECOM_MAX_SEGMENTS] = {};
+	char filename[QCOM_QSEECOM_APP_NAME_MAX + 5];
+	size_t total, offset;
+	u32 count, i;
+	int ret;
+
+	*image = NULL;
+	if (!qseecom_pdev)
+		return -ENODEV;
+	if (strchr(name, '/') || strchr(name, '\\'))
+		return -EINVAL;
+
+	ret = snprintf(filename, sizeof(filename), "%s.mdt", name);
+	if (ret < 0 || ret >= sizeof(filename))
+		return -EINVAL;
+	ret = request_firmware(&mdt, filename, &qseecom_pdev->dev);
+	if (ret)
+		return ret;
+	ret = qseecom_image_segments(mdt, &count);
+	if (ret)
+		goto out_mdt;
+
+	total = mdt->size;
+	if (total > QSEECOM_MAX_IMAGE_SIZE) {
+		ret = -EFBIG;
+		goto out_mdt;
+	}
+	for (i = 0; i < count; i++) {
+		ret = snprintf(filename, sizeof(filename), "%s.b%02u", name, i);
+		if (ret < 0 || ret >= sizeof(filename)) {
+			ret = -EINVAL;
+			goto out_segments;
+		}
+		ret = request_firmware(&segments[i], filename, &qseecom_pdev->dev);
+		if (ret)
+			goto out_segments;
+		if (segments[i]->size > QSEECOM_MAX_IMAGE_SIZE - total) {
+			ret = -EFBIG;
+			goto out_segments;
+		}
+		total += segments[i]->size;
+	}
+
+	*image = kvmalloc(total, GFP_KERNEL);
+	if (!*image) {
+		ret = -ENOMEM;
+		goto out_segments;
+	}
+	memcpy(*image, mdt->data, mdt->size);
+	offset = mdt->size;
+	for (i = 0; i < count; i++) {
+		memcpy(*image + offset, segments[i]->data, segments[i]->size);
+		offset += segments[i]->size;
+	}
+	*mdt_len = mdt->size;
+	*image_len = total;
+	ret = 0;
+
+out_segments:
+	while (i--)
+		release_firmware(segments[i]);
+	if (ret && *image) {
+		kvfree(*image);
+		*image = NULL;
+	}
+out_mdt:
+	release_firmware(mdt);
+	return ret;
+}
+
 static int qseecom_app_open(struct inode *inode, struct file *file)
 {
 	struct qcom_qseecom_file *priv;
@@ -161,6 +272,11 @@ static int qseecom_app_release(struct inode *inode, struct file *file)
 
 	if (!priv)
 		return 0;
+
+	if (priv->app_id) {
+		qcom_scm_qseecom_app_shutdown(priv->app_id);
+		priv->app_id = 0;
+	}
 
 	l = priv->listener;
 	if (l) {
@@ -211,6 +327,76 @@ static long qseecom_ioc_lookup(void __user *argp)
 		return -EFAULT;
 
 	return 0;
+}
+
+static long qseecom_ioc_start(struct qcom_qseecom_file *priv, void __user *argp)
+{
+	struct qcom_qseecom_app_start start;
+	void *image;
+	size_t mdt_len, image_len, len;
+	u32 app_id;
+	int ret;
+
+	if (copy_from_user(&start, argp, sizeof(start)))
+		return -EFAULT;
+	if (start.reserved)
+		return -EINVAL;
+	len = strnlen(start.name, sizeof(start.name));
+	if (!len || len == sizeof(start.name))
+		return -EINVAL;
+
+	mutex_lock(&priv->lock);
+	if (priv->app_id) {
+		ret = -EBUSY;
+		goto out_unlock;
+	}
+	ret = qseecom_load_image(start.name, &image, &mdt_len, &image_len);
+	if (ret)
+		goto out_unlock;
+	ret = qcom_scm_qseecom_app_start(image, mdt_len, image_len, &app_id,
+		qseecom_dispatch_listener, NULL);
+	kvfree(image);
+	if (ret)
+		goto out_unlock;
+	if (!app_id) {
+		ret = -EIO;
+		goto out_unlock;
+	}
+	priv->app_id = app_id;
+	start.app_id = app_id;
+	if (copy_to_user(argp, &start, sizeof(start))) {
+		qcom_scm_qseecom_app_shutdown(priv->app_id);
+		priv->app_id = 0;
+		ret = -EFAULT;
+	}
+
+out_unlock:
+	mutex_unlock(&priv->lock);
+	return ret;
+}
+
+static long qseecom_ioc_stop(struct qcom_qseecom_file *priv, void __user *argp)
+{
+	struct qcom_qseecom_app_stop stop;
+	int ret;
+
+	if (copy_from_user(&stop, argp, sizeof(stop)))
+		return -EFAULT;
+	if (stop.reserved)
+		return -EINVAL;
+
+	mutex_lock(&priv->lock);
+	if (!priv->app_id || stop.app_id != priv->app_id) {
+		ret = -EINVAL;
+		goto out_unlock;
+	}
+	ret = qcom_scm_qseecom_app_shutdown(priv->app_id);
+	if (!ret)
+		priv->app_id = 0;
+
+out_unlock:
+	mutex_unlock(&priv->lock);
+	return ret;
 }
 
 static long qseecom_ioc_send(void __user *argp)
@@ -457,6 +643,10 @@ static long qseecom_app_ioctl(struct file *file, unsigned int cmd,
 	switch (cmd) {
 	case QCOM_QSEECOM_IOC_LOOKUP:
 		return qseecom_ioc_lookup(argp);
+	case QCOM_QSEECOM_IOC_APP_START:
+		return qseecom_ioc_start(priv, argp);
+	case QCOM_QSEECOM_IOC_APP_STOP:
+		return qseecom_ioc_stop(priv, argp);
 	case QCOM_QSEECOM_IOC_SEND:
 		return qseecom_ioc_send(argp);
 	case QCOM_QSEECOM_IOC_REGISTER_LISTENER:
@@ -493,17 +683,23 @@ static int qcom_qseecom_app_probe(struct platform_device *pdev)
 		.increment	= SZ_128K,
 		.max_size	= SZ_2M,
 	};
+	int ret;
 
 	qseecom_pool = devm_qcom_tzmem_pool_new(&pdev->dev, &cfg);
 	if (IS_ERR(qseecom_pool))
 		return PTR_ERR(qseecom_pool);
 
-	return misc_register(&qseecom_app_miscdev);
+	ret = misc_register(&qseecom_app_miscdev);
+	if (ret)
+		return ret;
+	qseecom_pdev = pdev;
+	return 0;
 }
 
 static void qcom_qseecom_app_remove(struct platform_device *pdev)
 {
 	misc_deregister(&qseecom_app_miscdev);
+	qseecom_pdev = NULL;
 	qseecom_pool = NULL;
 }
 

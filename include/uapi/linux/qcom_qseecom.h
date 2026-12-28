@@ -6,8 +6,9 @@
 #include <linux/types.h>
 
 /*
- * /dev/qseecom_app: root-only userspace bridge to preloaded Qualcomm QSEECOM
- * trusted applications and QSEECOM listener callbacks (e.g. RPMB / GPFS).
+ * /dev/qseecom_app: root-only userspace bridge to Qualcomm QSEECOM trusted
+ * applications and listener callbacks (e.g. RPMB / GPFS). Applications can
+ * be started from split, signed firmware images; TrustZone authenticates them.
  */
 #define QCOM_QSEECOM_IOC_MAGIC		0x97
 #define QCOM_QSEECOM_APP_NAME_MAX	64
@@ -40,6 +41,17 @@ struct qcom_qseecom_listener_buf {
 	__s32 status;
 };
 
+struct qcom_qseecom_app_start {
+	char name[QCOM_QSEECOM_APP_NAME_MAX];
+	__u32 app_id;
+	__u32 reserved;
+};
+
+struct qcom_qseecom_app_stop {
+	__u32 app_id;
+	__u32 reserved;
+};
+
 #define QCOM_QSEECOM_IOC_LOOKUP \
 	_IOWR(QCOM_QSEECOM_IOC_MAGIC, 1, struct qcom_qseecom_lookup)
 #define QCOM_QSEECOM_IOC_SEND \
@@ -50,5 +62,9 @@ struct qcom_qseecom_listener_buf {
 	_IOWR(QCOM_QSEECOM_IOC_MAGIC, 4, struct qcom_qseecom_listener_buf)
 #define QCOM_QSEECOM_IOC_LISTENER_REPLY \
 	_IOW(QCOM_QSEECOM_IOC_MAGIC, 5, struct qcom_qseecom_listener_buf)
+#define QCOM_QSEECOM_IOC_APP_START \
+	_IOWR(QCOM_QSEECOM_IOC_MAGIC, 6, struct qcom_qseecom_app_start)
+#define QCOM_QSEECOM_IOC_APP_STOP \
+	_IOW(QCOM_QSEECOM_IOC_MAGIC, 7, struct qcom_qseecom_app_stop)
 
 #endif /* _UAPI_LINUX_QCOM_QSEECOM_H */
