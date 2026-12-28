@@ -232,6 +232,17 @@
 		vin-supply = <&vreg_s4a_1p8>;
 	};
 
+	cam_ultrawide_vaf: regulator-cam-ultrawide-vaf {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_ultrawide_vaf";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&tlmm 95 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <135>;
+		vin-supply = <&vreg_bob>;
+	};
+
 	/* S4 is modeled as a fixed regulator in vendor sources */
 	vreg_s4a_1p8: pm8150-s4-regulator {
 		compatible = "regulator-fixed";
@@ -1276,6 +1287,13 @@
 };
 
 &cci0_i2c0 {
+	ultrawide_lens: lens@c {
+		compatible = "asahi-kasei,ak7374";
+		reg = <0x0c>;
+		vdd-supply = <&cam_ultrawide_vaf>;
+		vio-supply = <&cam_vio>;
+	};
+
 	camera@1a {
 		compatible = "sony,imx481";
 		reg = <0x1a>;
@@ -1288,6 +1306,7 @@
 
 		orientation = <1>;
 		rotation = <90>;
+		lens-focus = <&ultrawide_lens>;
 		reset-gpios = <&tlmm 28 GPIO_ACTIVE_LOW>;
 		vana-enable-gpios = <&tlmm 94 GPIO_ACTIVE_HIGH>;
 		vana-supply = <&vreg_bob>;
