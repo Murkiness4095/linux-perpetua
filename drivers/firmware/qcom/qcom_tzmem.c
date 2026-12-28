@@ -394,9 +394,7 @@ static bool qcom_tzmem_try_grow_pool(struct qcom_tzmem_pool *pool,
 }
 
 static void *qcom_tzmem_alloc_internal(struct qcom_tzmem_pool *pool,
-				       size_t size, gfp_t gfp,
-				       genpool_algo_t algo, void *data,
-				       size_t align)
+				       size_t size, gfp_t gfp, size_t align)
 {
 	unsigned long vaddr, ret_addr;
 	size_t alloc_size;
@@ -416,7 +414,7 @@ static void *qcom_tzmem_alloc_internal(struct qcom_tzmem_pool *pool,
 		return NULL;
 
 again:
-	vaddr = gen_pool_alloc_algo(pool->genpool, alloc_size, algo, data);
+	vaddr = gen_pool_alloc(pool->genpool, alloc_size);
 	if (!vaddr) {
 		if (qcom_tzmem_try_grow_pool(pool, alloc_size, gfp))
 			goto again;
@@ -426,7 +424,7 @@ again:
 
 	ret_addr = vaddr;
 	if (align) {
-		paddr = gen_pool_virt_to_phys(pool, vaddr);
+		paddr = gen_pool_virt_to_phys(pool->genpool, vaddr);
 		if (paddr == (phys_addr_t)-1) {
 			gen_pool_free(pool->genpool, vaddr, alloc_size);
 			return NULL;
@@ -470,8 +468,7 @@ again:
  */
 void *qcom_tzmem_alloc(struct qcom_tzmem_pool *pool, size_t size, gfp_t gfp)
 {
-	return qcom_tzmem_alloc_internal(pool, size, gfp, pool->algo,
-					 pool->data, 0);
+	return qcom_tzmem_alloc_internal(pool, size, gfp, 0);
 }
 EXPORT_SYMBOL_GPL(qcom_tzmem_alloc);
 
@@ -491,8 +488,7 @@ void *qcom_tzmem_alloc_aligned(struct qcom_tzmem_pool *pool, size_t size,
 	if (!is_power_of_2(align) || align < PAGE_SIZE)
 		return NULL;
 
-	return qcom_tzmem_alloc_internal(pool, size, gfp, pool->algo,
-					 pool->data, align);
+	return qcom_tzmem_alloc_internal(pool, size, gfp, align);
 }
 EXPORT_SYMBOL_GPL(qcom_tzmem_alloc_aligned);
 
