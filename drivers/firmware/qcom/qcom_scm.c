@@ -2534,8 +2534,7 @@ int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len, size_t img_len,
 	if (!img_len || mdt_len > img_len)
 		return -EINVAL;
 
-	buf = qcom_tzmem_alloc_aligned(__scm->mempool, ALIGN(img_len, SZ_4M),
-				       SZ_4M, GFP_KERNEL);
+	buf = qcom_tzmem_alloc_aligned(__scm->mempool, img_len, SZ_4M, GFP_KERNEL);
 	if (!buf)
 		return -ENOMEM;
 	memcpy(buf, img, img_len);
