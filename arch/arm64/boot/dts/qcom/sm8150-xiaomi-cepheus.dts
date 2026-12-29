@@ -1342,7 +1342,7 @@
 		pinctrl-1 = <&cam_mclk0_sleep>;
 
 		orientation = <1>;
-		rotation = <90>;
+		rotation = <270>;
 		lens-focus = <&ultrawide_lens>;
 		reset-gpios = <&tlmm 28 GPIO_ACTIVE_LOW>;
 		vana-enable-gpios = <&tlmm 94 GPIO_ACTIVE_HIGH>;
