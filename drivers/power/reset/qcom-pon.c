@@ -29,20 +29,16 @@ struct qcom_pon {
 	struct regmap *regmap;
 	u32 baseaddr;
 	struct reboot_mode_driver reboot_mode;
-	struct notifier_block poweroff_nb;
 	long reason_shift;
 };
 
-static int qcom_pon_prepare_poweroff(struct notifier_block *nb,
-				     unsigned long action, void *data)
+static int qcom_pon_prepare_poweroff(struct sys_off_data *data)
 {
-	struct qcom_pon *pon = container_of(nb, struct qcom_pon, poweroff_nb);
+	struct qcom_pon *pon = data->cb_data;
 	u32 ctl = pon->baseaddr + PON_GEN2_PS_HOLD_RST_CTL;
 	u32 enable = pon->baseaddr + PON_GEN2_PS_HOLD_RST_CTL2;
+	unsigned int type, config;
 	int ret, enable_ret;
-
-	if (action != SYS_POWER_OFF)
-		return NOTIFY_DONE;
 
 	ret = regmap_clear_bits(pon->regmap, enable, PON_PS_HOLD_RESET_EN);
 	if (ret)
@@ -53,8 +49,20 @@ static int qcom_pon_prepare_poweroff(struct notifier_block *nb,
 	ret = regmap_update_bits(pon->regmap, ctl, PON_PS_HOLD_TYPE_MASK,
 				 PON_PS_HOLD_SHUTDOWN);
 	enable_ret = regmap_set_bits(pon->regmap, enable, PON_PS_HOLD_RESET_EN);
-	if (!ret)
-		ret = enable_ret;
+	if (ret || enable_ret) {
+		ret = ret ?: enable_ret;
+		goto report;
+	}
+
+	ret = regmap_read(pon->regmap, ctl, &type);
+	if (ret)
+		goto report;
+	ret = regmap_read(pon->regmap, enable, &config);
+	if (ret)
+		goto report;
+	if ((type & PON_PS_HOLD_TYPE_MASK) != PON_PS_HOLD_SHUTDOWN ||
+	    !(config & PON_PS_HOLD_RESET_EN))
+		ret = -EIO;
 
 report:
 	if (ret)
@@ -118,8 +126,10 @@ static int qcom_pon_probe(struct platform_device *pdev)
 
 	if (of_device_is_compatible(pon->dev->of_node, "qcom,pm8998-pon") &&
 	    of_property_read_bool(pon->dev->of_node, "system-power-controller")) {
-		pon->poweroff_nb.notifier_call = qcom_pon_prepare_poweroff;
-		error = devm_register_reboot_notifier(pon->dev, &pon->poweroff_nb);
+		error = devm_register_sys_off_handler(pon->dev,
+						     SYS_OFF_MODE_POWER_OFF_PREPARE,
+						     SYS_OFF_PRIO_DEFAULT,
+						     qcom_pon_prepare_poweroff, pon);
 		if (error)
 			return dev_err_probe(pon->dev, error,
 					     "failed to register power-off preparation\n");
