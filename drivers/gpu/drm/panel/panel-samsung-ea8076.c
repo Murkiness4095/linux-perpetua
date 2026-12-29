@@ -5,8 +5,13 @@
 
 #include <linux/backlight.h>
 #include <linux/delay.h>
+#include <linux/fp_illumination.h>
 #include <linux/gpio/consumer.h>
+#include <linux/kref.h>
+#include <linux/miscdevice.h>
 #include <linux/module.h>
+#include <linux/slab.h>
+#include <linux/uaccess.h>
 #include <linux/sysfs.h>
 #include <linux/of.h>
 #include <linux/regulator/consumer.h>
@@ -30,14 +35,16 @@ struct ea8076 {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
 	struct gpio_desc *reset_gpio;
+	struct ea8076_fp *fp;
 
 	/* 亮度合并：拖动时只发最后一次，避免刷屏太快打断面板扫描 */
 	struct delayed_work bl_work;
-	struct mutex bl_lock;
 	u16 bl_pending;
 	u16 bl_current;
 	bool bl_queued;
 };
+
+#include "panel-samsung-ea8076-fp.h"
 
 static inline struct ea8076 *to_ea8076(struct drm_panel *panel)
 {
@@ -114,26 +121,28 @@ static int ea8076_prepare(struct drm_panel *panel)
 	struct ea8076 *ctx = to_ea8076(panel);
 	int ret;
 
+	mutex_lock(&ctx->fp->lock);
+	ea8076_fp_panel_off_locked(ctx->fp);
 	ea8076_reset(ctx);
-
 	ret = ea8076_on(ctx);
-	if (ret < 0) {
+	if (ret < 0)
 		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-		return ret;
-	}
+	mutex_unlock(&ctx->fp->lock);
 
-	return 0;
+	return ret;
 }
 
 static int ea8076_unprepare(struct drm_panel *panel)
 {
 	struct ea8076 *ctx = to_ea8076(panel);
 
-	cancel_delayed_work_sync(&ctx->bl_work);
-
+	mutex_lock(&ctx->fp->lock);
+	ea8076_fp_off_locked(ctx->fp);
 	ea8076_off(ctx);
-
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+	ea8076_fp_panel_off_locked(ctx->fp);
+	mutex_unlock(&ctx->fp->lock);
+	cancel_delayed_work_sync(&ctx->bl_work);
 
 	return 0;
 }
@@ -165,10 +174,16 @@ static int ea8076_disable(struct drm_panel *panel)
 	struct ea8076 *ctx = to_ea8076(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 
+	cancel_delayed_work_sync(&ctx->bl_work);
+	mutex_lock(&ctx->fp->lock);
+	ea8076_fp_off_locked(ctx->fp);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x28, 0x00);
 	mipi_dsi_msleep(&dsi_ctx, 20);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x10, 0x00);
 	mipi_dsi_msleep(&dsi_ctx, 120);
+	if (!dsi_ctx.accum_err)
+		ea8076_fp_panel_off_locked(ctx->fp);
+	mutex_unlock(&ctx->fp->lock);
 
 	return dsi_ctx.accum_err;
 }
@@ -178,17 +193,25 @@ static int ea8076_enable(struct drm_panel *panel)
 	struct ea8076 *ctx = to_ea8076(panel);
 	int ret;
 
+	mutex_lock(&ctx->fp->lock);
+	ea8076_fp_panel_off_locked(ctx->fp);
 	/* 完整重新初始化：从睡眠回来只发 0x29 是点不亮的 */
 	ea8076_reset(ctx);
 	ret = ea8076_on(ctx);
 	if (ret)
-		return ret;
+		goto out;
 
 	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
-	mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, ctx->bl_current);
+	ret = mipi_dsi_dcs_set_display_brightness_large(ctx->dsi,
+						       ctx->bl_pending);
 	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
-
-	return 0;
+	if (!ret) {
+		ctx->bl_current = ctx->bl_pending;
+		ctx->fp->panel_on = true;
+	}
+out:
+	mutex_unlock(&ctx->fp->lock);
+	return ret;
 }
 
 static const struct drm_panel_funcs ea8076_panel_funcs = {
@@ -272,7 +295,9 @@ static void ea8076_bl_work(struct work_struct *work)
 	u16 target, cur, next, diff;
 	bool again = false;
 	
-	mutex_lock(&ctx->bl_lock);
+	mutex_lock(&ctx->fp->lock);
+	if (!ctx->fp->panel_on || ctx->fp->active)
+		goto out;
 	target = ctx->bl_pending;
 	cur = ctx->bl_current;
 	
@@ -290,10 +315,11 @@ static void ea8076_bl_work(struct work_struct *work)
 		
 		again = step_ms && (ctx->bl_current != target);
 	}
+out:
 	ctx->bl_queued = again;
 	if (again)
 		schedule_delayed_work(&ctx->bl_work, msecs_to_jiffies(step_ms));
-	mutex_unlock(&ctx->bl_lock);
+	mutex_unlock(&ctx->fp->lock);
 }
 
 static int ea8076_bl_update_status(struct backlight_device *bl)
@@ -301,9 +327,17 @@ static int ea8076_bl_update_status(struct backlight_device *bl)
 	struct ea8076 *ctx = bl_get_data(bl);
 	unsigned int deb = READ_ONCE(wb_debounce_ms);
 	unsigned int step = READ_ONCE(wb_step_ms);
-	
-	mutex_lock(&ctx->bl_lock);
+	int ret = 0;
+
+	mutex_lock(&ctx->fp->lock);
 	ctx->bl_pending = backlight_get_brightness(bl);
+	if (!ctx->fp->panel_on)
+		goto out;
+	if (ctx->fp->active) {
+		if (!ctx->bl_pending)
+			ret = ea8076_fp_off_locked(ctx->fp);
+		goto out;
+	}
 	if (step == 0) {
 		/* 单次跳变模式：每次写入都把定时器推后，停手后发 1 条 DCS */
 		ctx->bl_queued = true;
@@ -313,16 +347,16 @@ static int ea8076_bl_update_status(struct backlight_device *bl)
 		ctx->bl_queued = true;
 		mod_delayed_work(system_wq, &ctx->bl_work, 0);
 	}
-	mutex_unlock(&ctx->bl_lock);
-	
-	return 0;
+out:
+	mutex_unlock(&ctx->fp->lock);
+	return ret;
 }
 
 static int ea8076_bl_get_brightness(struct backlight_device *bl)
 {
 	struct ea8076 *ctx = bl_get_data(bl);
 
-	return ctx->bl_current;
+	return READ_ONCE(ctx->bl_current);
 }
 
 static const struct backlight_ops ea8076_bl_ops = {
@@ -362,8 +396,11 @@ static int ea8076_probe(struct mipi_dsi_device *dsi)
 					"Failed to get reset-gpios\n");
 
 	ctx->dsi = dsi;
-	ctx->bl_current = 1023;
-	mutex_init(&ctx->bl_lock);
+	ctx->bl_pending = 1023;
+	ctx->bl_current = ctx->bl_pending;
+	ret = ea8076_fp_init(ctx);
+	if (ret)
+		return ret;
 	INIT_DELAYED_WORK(&ctx->bl_work, ea8076_bl_work);
 	mipi_dsi_set_drvdata(dsi, ctx);
 
@@ -390,6 +427,11 @@ static int ea8076_probe(struct mipi_dsi_device *dsi)
 		return dev_err_probe(dev, ret, "Failed to attach to DSI host\n");
 	}
 
+	ret = misc_register(&ctx->fp->misc);
+	if (ret) {
+		drm_panel_remove(&ctx->panel);
+		return dev_err_probe(dev, ret, "Failed to register fingerprint illumination\n");
+	}
 	return 0;
 }
 
@@ -398,6 +440,8 @@ static void ea8076_remove(struct mipi_dsi_device *dsi)
 	struct ea8076 *ctx = mipi_dsi_get_drvdata(dsi);
 
 	drm_panel_remove(&ctx->panel);
+	ea8076_fp_remove(ctx->fp);
+	cancel_delayed_work_sync(&ctx->bl_work);
 }
 
 static const struct of_device_id ea8076_of_match[] = {

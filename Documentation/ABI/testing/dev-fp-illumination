@@ -47,3 +47,7 @@ Description:
                 samsung,ams643ag01: the factory fingerprint HBM command
                 set (WRCTRLD 0xe0 and DBV 0x0fff) with normal-mode and
                 backlight restoration on disable, 3000 ms.
+
+                samsung,ea8076: the factory fingerprint HBM command set
+                (B7 0xc9 and WRCTRLD 0xe0), paired with the compositor's
+                fingerprint spot and dim layer, 3000 ms.

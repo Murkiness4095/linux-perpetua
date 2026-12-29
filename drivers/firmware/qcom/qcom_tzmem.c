@@ -43,6 +43,7 @@ struct qcom_tzmem_pool {
 
 struct qcom_tzmem_chunk {
 	size_t size;
+	unsigned long base;
 	struct qcom_tzmem_pool *owner;
 };
 
@@ -392,6 +393,67 @@ static bool qcom_tzmem_try_grow_pool(struct qcom_tzmem_pool *pool,
 	return !qcom_tzmem_pool_add_memory(pool, requested, gfp);
 }
 
+static void *qcom_tzmem_alloc_internal(struct qcom_tzmem_pool *pool,
+				       size_t size, gfp_t gfp, size_t align)
+{
+	unsigned long vaddr, ret_addr;
+	size_t alloc_size;
+	phys_addr_t paddr, aligned;
+	int ret;
+
+	if (!size || size > SIZE_MAX - (PAGE_SIZE - 1))
+		return NULL;
+
+	size = PAGE_ALIGN(size);
+	if (align && size > SIZE_MAX - (align - PAGE_SIZE))
+		return NULL;
+	alloc_size = align ? size + align - PAGE_SIZE : size;
+
+	struct qcom_tzmem_chunk *chunk __free(kfree) = kzalloc_obj(*chunk, gfp);
+	if (!chunk)
+		return NULL;
+
+again:
+	vaddr = gen_pool_alloc(pool->genpool, alloc_size);
+	if (!vaddr) {
+		if (qcom_tzmem_try_grow_pool(pool, alloc_size, gfp))
+			goto again;
+
+		return NULL;
+	}
+
+	ret_addr = vaddr;
+	if (align) {
+		paddr = gen_pool_virt_to_phys(pool->genpool, vaddr);
+		if (paddr == (phys_addr_t)-1) {
+			gen_pool_free(pool->genpool, vaddr, alloc_size);
+			return NULL;
+		}
+		aligned = ALIGN(paddr, align);
+		if (aligned < paddr || aligned - paddr > alloc_size - size) {
+			gen_pool_free(pool->genpool, vaddr, alloc_size);
+			return NULL;
+		}
+		ret_addr += aligned - paddr;
+	}
+
+	chunk->size = alloc_size;
+	chunk->base = vaddr;
+	chunk->owner = pool;
+
+	scoped_guard(spinlock_irqsave, &qcom_tzmem_chunks_lock) {
+		ret = radix_tree_insert(&qcom_tzmem_chunks, ret_addr, chunk);
+		if (ret) {
+			gen_pool_free(pool->genpool, vaddr, alloc_size);
+			return NULL;
+		}
+
+		chunk = NULL;
+	}
+
+	return (void *)ret_addr;
+}
+
 /**
  * qcom_tzmem_alloc() - Allocate a memory chunk suitable for sharing with TZ.
  * @pool: TZ memory pool from which to allocate memory.
@@ -406,43 +468,29 @@ static bool qcom_tzmem_try_grow_pool(struct qcom_tzmem_pool *pool,
  */
 void *qcom_tzmem_alloc(struct qcom_tzmem_pool *pool, size_t size, gfp_t gfp)
 {
-	unsigned long vaddr;
-	int ret;
-
-	if (!size)
-		return NULL;
-
-	size = PAGE_ALIGN(size);
-
-	struct qcom_tzmem_chunk *chunk __free(kfree) = kzalloc_obj(*chunk, gfp);
-	if (!chunk)
-		return NULL;
-
-again:
-	vaddr = gen_pool_alloc(pool->genpool, size);
-	if (!vaddr) {
-		if (qcom_tzmem_try_grow_pool(pool, size, gfp))
-			goto again;
-
-		return NULL;
-	}
-
-	chunk->size = size;
-	chunk->owner = pool;
-
-	scoped_guard(spinlock_irqsave, &qcom_tzmem_chunks_lock) {
-		ret = radix_tree_insert(&qcom_tzmem_chunks, vaddr, chunk);
-		if (ret) {
-			gen_pool_free(pool->genpool, vaddr, size);
-			return NULL;
-		}
-
-		chunk = NULL;
-	}
-
-	return (void *)vaddr;
+	return qcom_tzmem_alloc_internal(pool, size, gfp, 0);
 }
 EXPORT_SYMBOL_GPL(qcom_tzmem_alloc);
+
+/**
+ * qcom_tzmem_alloc_aligned() - Allocate physically aligned TZ memory.
+ * @pool: TZ memory pool from which to allocate memory.
+ * @size: Number of bytes to allocate.
+ * @align: Required physical alignment in bytes.
+ * @gfp: GFP flags.
+ *
+ * Can be used in any context. The buffer must be released using
+ * qcom_tzmem_free().
+ */
+void *qcom_tzmem_alloc_aligned(struct qcom_tzmem_pool *pool, size_t size,
+			       size_t align, gfp_t gfp)
+{
+	if (!is_power_of_2(align) || align < PAGE_SIZE)
+		return NULL;
+
+	return qcom_tzmem_alloc_internal(pool, size, gfp, align);
+}
+EXPORT_SYMBOL_GPL(qcom_tzmem_alloc_aligned);
 
 /**
  * qcom_tzmem_free() - Release a buffer allocated from a TZ memory pool.
@@ -465,8 +513,7 @@ void qcom_tzmem_free(void *vaddr)
 	}
 
 	scoped_guard(spinlock_irqsave, &chunk->owner->lock)
-		gen_pool_free(chunk->owner->genpool, (unsigned long)vaddr,
-			      chunk->size);
+		gen_pool_free(chunk->owner->genpool, chunk->base, chunk->size);
 	kfree(chunk);
 }
 EXPORT_SYMBOL_GPL(qcom_tzmem_free);
