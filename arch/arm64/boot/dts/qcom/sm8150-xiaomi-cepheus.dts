@@ -1139,6 +1139,15 @@
 	};
 };
 
+&pm8150b_adc {
+	channel@e {
+		reg = <ADC5_AMUX_THM2>;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		label = "smb1390_therm";
+	};
+};
+
 &pm8150b_fg {
 	monitored-battery = <&battery>;
 	status = "okay";
