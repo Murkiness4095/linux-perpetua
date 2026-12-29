@@ -5,6 +5,7 @@
 
 #include <dt-bindings/sound/qcom,q6afe.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/of_device.h>
 #include <linux/soundwire/sdw.h>
@@ -56,6 +57,19 @@ static int sm8150_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 
 	rate->min = rate->max = 48000;
 	channels->min = channels->max = 2;
+	if (cpu_dai->id == SLIMBUS_0_TX && of_machine_is_compatible("xiaomi,cepheus")) {
+		struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
+		unsigned int slots[SLIM_MAX_TX_PORTS], count;
+		int ret;
+
+		/* Match the DSP format to the active WCD9340 microphone routes. */
+		ret = snd_soc_dai_get_channel_map(codec_dai, &count, slots, NULL, NULL);
+		if (ret)
+			return ret;
+		if (!count || count > 2)
+			return -EINVAL;
+		channels->min = channels->max = count;
+	}
 	snd_mask_none(fmt);
 	if (cpu_dai->id == QUATERNARY_MI2S_RX)
 		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
