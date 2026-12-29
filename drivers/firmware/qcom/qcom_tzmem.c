@@ -5,6 +5,7 @@
  * Copyright (C) 2023-2024 Linaro Ltd.
  */
 
+#include <linux/bitmap.h>
 #include <linux/bug.h>
 #include <linux/cleanup.h>
 #include <linux/dma-mapping.h>
@@ -16,6 +17,7 @@
 #include <linux/list.h>
 #include <linux/mm.h>
 #include <linux/once.h>
+#include <linux/overflow.h>
 #include <linux/radix-tree.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -43,7 +45,6 @@ struct qcom_tzmem_pool {
 
 struct qcom_tzmem_chunk {
 	size_t size;
-	unsigned long base;
 	struct qcom_tzmem_pool *owner;
 };
 
@@ -376,82 +377,84 @@ static bool qcom_tzmem_try_grow_pool(struct qcom_tzmem_pool *pool,
 				     size_t requested, gfp_t gfp)
 {
 	size_t current_size = gen_pool_size(pool->genpool);
-
-	if (pool->max_size && (current_size + requested) > pool->max_size)
-		return false;
+	size_t growth;
 
 	switch (pool->policy) {
 	case QCOM_TZMEM_POLICY_STATIC:
 		return false;
 	case QCOM_TZMEM_POLICY_MULTIPLIER:
-		requested = current_size * pool->increment;
+		if (check_mul_overflow(current_size, pool->increment, &growth))
+			return false;
+		requested = max(requested, growth);
 		break;
 	case QCOM_TZMEM_POLICY_ON_DEMAND:
 		break;
 	}
 
+	if (pool->max_size && (current_size >= pool->max_size ||
+			       requested > pool->max_size - current_size))
+		return false;
+
 	return !qcom_tzmem_pool_add_memory(pool, requested, gfp);
+}
+
+static unsigned long
+qcom_tzmem_first_fit_phys(unsigned long *map, unsigned long size,
+			 unsigned long start, unsigned int nr, void *data,
+			 struct gen_pool *genpool, unsigned long start_addr)
+{
+	size_t align = *(const size_t *)data;
+	int order = genpool->min_alloc_order;
+	phys_addr_t phys = gen_pool_virt_to_phys(genpool, start_addr);
+	unsigned long mask = (align >> order) - 1;
+	unsigned long offset = (phys & (align - 1)) >> order;
+
+	return bitmap_find_next_zero_area_off(map, size, start, nr, mask, offset);
 }
 
 static void *qcom_tzmem_alloc_internal(struct qcom_tzmem_pool *pool,
 				       size_t size, gfp_t gfp, size_t align)
 {
-	unsigned long vaddr, ret_addr;
-	size_t alloc_size;
-	phys_addr_t paddr, aligned;
+	unsigned long vaddr;
 	int ret;
 
 	if (!size || size > SIZE_MAX - (PAGE_SIZE - 1))
 		return NULL;
 
 	size = PAGE_ALIGN(size);
-	if (align && size > SIZE_MAX - (align - PAGE_SIZE))
-		return NULL;
-	alloc_size = align ? size + align - PAGE_SIZE : size;
 
 	struct qcom_tzmem_chunk *chunk __free(kfree) = kzalloc_obj(*chunk, gfp);
 	if (!chunk)
 		return NULL;
 
 again:
-	vaddr = gen_pool_alloc(pool->genpool, alloc_size);
+	if (align)
+		vaddr = gen_pool_alloc_algo(pool->genpool, size,
+					    qcom_tzmem_first_fit_phys, &align);
+	else
+		vaddr = gen_pool_alloc(pool->genpool, size);
 	if (!vaddr) {
-		if (qcom_tzmem_try_grow_pool(pool, alloc_size, gfp))
+		/* Coherent DMA areas are aligned to the order of the request. */
+		if (qcom_tzmem_try_grow_pool(pool, max(size, align), gfp))
 			goto again;
 
 		return NULL;
 	}
 
-	ret_addr = vaddr;
-	if (align) {
-		paddr = gen_pool_virt_to_phys(pool->genpool, vaddr);
-		if (paddr == (phys_addr_t)-1) {
-			gen_pool_free(pool->genpool, vaddr, alloc_size);
-			return NULL;
-		}
-		aligned = ALIGN(paddr, align);
-		if (aligned < paddr || aligned - paddr > alloc_size - size) {
-			gen_pool_free(pool->genpool, vaddr, alloc_size);
-			return NULL;
-		}
-		ret_addr += aligned - paddr;
-	}
-
-	chunk->size = alloc_size;
-	chunk->base = vaddr;
+	chunk->size = size;
 	chunk->owner = pool;
 
 	scoped_guard(spinlock_irqsave, &qcom_tzmem_chunks_lock) {
-		ret = radix_tree_insert(&qcom_tzmem_chunks, ret_addr, chunk);
+		ret = radix_tree_insert(&qcom_tzmem_chunks, vaddr, chunk);
 		if (ret) {
-			gen_pool_free(pool->genpool, vaddr, alloc_size);
+			gen_pool_free(pool->genpool, vaddr, size);
 			return NULL;
 		}
 
 		chunk = NULL;
 	}
 
-	return (void *)ret_addr;
+	return (void *)vaddr;
 }
 
 /**
@@ -513,7 +516,8 @@ void qcom_tzmem_free(void *vaddr)
 	}
 
 	scoped_guard(spinlock_irqsave, &chunk->owner->lock)
-		gen_pool_free(chunk->owner->genpool, chunk->base, chunk->size);
+		gen_pool_free(chunk->owner->genpool, (unsigned long)vaddr,
+			      chunk->size);
 	kfree(chunk);
 }
 EXPORT_SYMBOL_GPL(qcom_tzmem_free);
