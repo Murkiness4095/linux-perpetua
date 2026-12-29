@@ -346,6 +346,10 @@ static const struct snd_kcontrol_new quat_mi2s_rx_mixer[] = {
 	Q6VOICE_SWITCH("VoiceMMode1"),
 };
 
+static const struct snd_kcontrol_new slimbus_0_rx_mixer[] = {
+	Q6VOICE_SWITCH("VoiceMMode1"),
+};
+
 static const struct snd_soc_dapm_widget q6voice_dapm_widgets[] = {
 	SND_SOC_DAPM_AIF_IN("CS-VOICE_DL1", "CS-VOICE Playback", 0, SND_SOC_NOPM, 0, 0),
 	SND_SOC_DAPM_AIF_OUT("CS-VOICE_UL1", "CS-VOICE Capture", 0, SND_SOC_NOPM, 0, 0),
@@ -364,6 +368,8 @@ static const struct snd_soc_dapm_widget q6voice_dapm_widgets[] = {
 			   tert_tdm_rx_0_mixer, ARRAY_SIZE(tert_tdm_rx_0_mixer)),
 	SND_SOC_DAPM_MIXER("QUAT_MI2S_RX Voice Mixer", SND_SOC_NOPM, 0, 0,
 			   quat_mi2s_rx_mixer, ARRAY_SIZE(quat_mi2s_rx_mixer)),
+	SND_SOC_DAPM_MIXER("SLIMBUS_0_RX Voice Mixer", SND_SOC_NOPM, 0, 0,
+			   slimbus_0_rx_mixer, ARRAY_SIZE(slimbus_0_rx_mixer)),
 };
 
 static const struct snd_soc_dapm_route q6voice_dapm_routes[] = {
@@ -393,6 +399,8 @@ static const struct snd_soc_dapm_route q6voice_dapm_routes[] = {
 	{ "TERT_TDM_RX_0", NULL, "TERT_TDM_RX_0 Voice Mixer" },
 	{ "QUAT_MI2S_RX Voice Mixer", "VoiceMMode1", "VOICEMMODE1_DL1" },
 	{ "QUAT_MI2S_RX", NULL, "QUAT_MI2S_RX Voice Mixer" },
+	{ "SLIMBUS_0_RX Voice Mixer", "VoiceMMode1", "VOICEMMODE1_DL1" },
+	{ "SLIMBUS_0_RX", NULL, "SLIMBUS_0_RX Voice Mixer" },
 };
 
 static const struct snd_soc_component_driver q6voice_dai_component = {
