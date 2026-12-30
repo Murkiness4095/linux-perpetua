@@ -209,6 +209,7 @@
 
 	fingerprint {
 		compatible = "xiaomi,cepheus-goodix-fingerprint";
+		memory-region = <&cdsp_sec_mem>;
 		reset-gpios = <&tlmm 37 GPIO_ACTIVE_LOW>;
 		interrupt-gpios = <&tlmm 120 GPIO_ACTIVE_HIGH>;
 		vdd-supply = <&fingerprint_vdd>;
