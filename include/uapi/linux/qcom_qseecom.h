@@ -31,16 +31,17 @@ struct qcom_qseecom_send {
 };
 
 /*
- * Send to an app started on this fd. The kernel replaces the aligned,
- * zero-filled 32-bit slot at patch_offset in its private request copy with
- * the address of a contiguous in/out payload. The request, response and
- * payload, each rounded up to 64 bytes, share the MAX_SEND_BUF limit.
+ * Send to an app started on this fd. The kernel inserts the address of a
+ * session-owned 2 MiB workspace into two distinct aligned, zero-filled
+ * 32-bit slots in its private request copy. Only payload_len bytes at the
+ * start of the workspace are exchanged with userspace on each call.
  */
 struct qcom_qseecom_send_modified {
 	struct qcom_qseecom_send send;
 	__u64 payload_ptr;
 	__u32 payload_len;
-	__u32 patch_offset;
+	__u32 patch_offsets[2];
+	__u32 reserved;
 };
 
 struct qcom_qseecom_listener_reg {
