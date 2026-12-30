@@ -4,6 +4,7 @@
  * trusted applications and listener callbacks.
  */
 
+#include <linux/align.h>
 #include <linux/capability.h>
 #include <linux/errno.h>
 #include <linux/elf.h>
@@ -13,6 +14,7 @@
 #include <linux/fs.h>
 #include <linux/jiffies.h>
 #include <linux/kref.h>
+#include <linux/limits.h>
 #include <linux/list.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
@@ -436,50 +438,105 @@ out_unlock:
 	return ret;
 }
 
-static long qseecom_ioc_send(void __user *argp)
+static int qseecom_send(const struct qcom_qseecom_send *send,
+			const struct qcom_qseecom_send_modified *mod)
 {
-	struct qcom_qseecom_send send;
 	size_t req_aligned, rsp_aligned, total;
-	void *buf, *rsp;
+	void *buf, *rsp, *payload;
 	int ret;
 
-	if (copy_from_user(&send, argp, sizeof(send)))
-		return -EFAULT;
-	if (send.reserved || !send.app_id || !send.req_len || !send.rsp_len)
+	if (send->reserved || !send->app_id || !send->req_len || !send->rsp_len)
 		return -EINVAL;
-	if (send.req_len > QCOM_QSEECOM_MAX_SEND_BUF ||
-	    send.rsp_len > QCOM_QSEECOM_MAX_SEND_BUF)
+	if (send->req_len > QCOM_QSEECOM_MAX_SEND_BUF ||
+	    send->rsp_len > QCOM_QSEECOM_MAX_SEND_BUF)
 		return -EINVAL;
 
-	req_aligned = ALIGN(send.req_len, 64);
-	rsp_aligned = ALIGN(send.rsp_len, 64);
-	if (req_aligned > QCOM_QSEECOM_MAX_SEND_BUF ||
-	    rsp_aligned > QCOM_QSEECOM_MAX_SEND_BUF - req_aligned)
-		return -EINVAL;
-
+	req_aligned = ALIGN(send->req_len, 64);
+	rsp_aligned = ALIGN(send->rsp_len, 64);
 	total = req_aligned + rsp_aligned;
+	if (mod) {
+		if (!mod->payload_len || mod->payload_len > QCOM_QSEECOM_MAX_SEND_BUF ||
+		    !IS_ALIGNED(mod->patch_offset, sizeof(__le32)) ||
+		    mod->patch_offset > send->req_len ||
+		    send->req_len - mod->patch_offset < sizeof(__le32))
+			return -EINVAL;
+		total += ALIGN(mod->payload_len, 64);
+	}
+	if (total > QCOM_QSEECOM_MAX_SEND_BUF)
+		return -EINVAL;
+
 	buf = qcom_tzmem_alloc(qseecom_pool, total, GFP_KERNEL);
 	if (!buf)
 		return -ENOMEM;
 
 	memset(buf, 0, total);
 	rsp = buf + req_aligned;
-
-	if (copy_from_user(buf, u64_to_user_ptr(send.req_ptr), send.req_len)) {
+	payload = rsp + rsp_aligned;
+	if (copy_from_user(buf, u64_to_user_ptr(send->req_ptr), send->req_len)) {
 		ret = -EFAULT;
 		goto out;
 	}
 
-	ret = qcom_scm_qseecom_app_send_cb(send.app_id, buf, send.req_len,
-					   rsp, send.rsp_len,
+	if (mod) {
+		__le32 *slot = buf + mod->patch_offset;
+		phys_addr_t addr = qcom_tzmem_to_phys(payload);
+
+		if (*slot) {
+			ret = -EINVAL;
+			goto out;
+		}
+		if (!addr || addr > U32_MAX - (mod->payload_len - 1)) {
+			ret = -EOVERFLOW;
+			goto out;
+		}
+		if (copy_from_user(payload, u64_to_user_ptr(mod->payload_ptr),
+				   mod->payload_len)) {
+			ret = -EFAULT;
+			goto out;
+		}
+		*slot = cpu_to_le32(addr);
+	}
+
+	ret = qcom_scm_qseecom_app_send_cb(send->app_id, buf, send->req_len,
+					   rsp, send->rsp_len,
 					   qseecom_dispatch_listener, NULL);
-	if (!ret && copy_to_user(u64_to_user_ptr(send.rsp_ptr),
-				 rsp, send.rsp_len))
+	if (ret)
+		goto out;
+	if (copy_to_user(u64_to_user_ptr(send->rsp_ptr), rsp, send->rsp_len) ||
+	    (mod && copy_to_user(u64_to_user_ptr(mod->payload_ptr), payload,
+				 mod->payload_len)))
 		ret = -EFAULT;
 
 out:
 	memzero_explicit(buf, total);
 	qcom_tzmem_free(buf);
+	return ret;
+}
+
+static long qseecom_ioc_send(void __user *argp)
+{
+	struct qcom_qseecom_send send;
+
+	if (copy_from_user(&send, argp, sizeof(send)))
+		return -EFAULT;
+	return qseecom_send(&send, NULL);
+}
+
+static long qseecom_ioc_send_modified(struct qcom_qseecom_file *priv,
+				     void __user *argp)
+{
+	struct qcom_qseecom_send_modified mod;
+	int ret;
+
+	if (copy_from_user(&mod, argp, sizeof(mod)))
+		return -EFAULT;
+
+	mutex_lock(&priv->app_lock);
+	if (!priv->app_id || priv->app_id != mod.send.app_id)
+		ret = -EINVAL;
+	else
+		ret = qseecom_send(&mod.send, &mod);
+	mutex_unlock(&priv->app_lock);
 	return ret;
 }
 
@@ -686,6 +743,8 @@ static long qseecom_app_ioctl(struct file *file, unsigned int cmd,
 		return qseecom_ioc_stop(priv, argp);
 	case QCOM_QSEECOM_IOC_SEND:
 		return qseecom_ioc_send(argp);
+	case QCOM_QSEECOM_IOC_SEND_MODIFIED:
+		return qseecom_ioc_send_modified(priv, argp);
 	case QCOM_QSEECOM_IOC_REGISTER_LISTENER:
 		return qseecom_ioc_register_listener(priv, argp);
 	case QCOM_QSEECOM_IOC_LISTENER_WAIT:
