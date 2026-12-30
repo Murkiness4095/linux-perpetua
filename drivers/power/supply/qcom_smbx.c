@@ -724,17 +724,15 @@ static void smb_status_change_work(struct work_struct *work)
 static int smb_get_iio_chan(struct smb_chip *chip, struct iio_channel *chan,
 			     int *val)
 {
-	int rc, status;
+	int online, rc;
 
-	rc = smb_get_prop_status(chip, &status);
-	if (rc < 0 || status != POWER_SUPPLY_STATUS_CHARGING) {
+	rc = smb_get_prop_usb_online(chip, &online);
+	if (rc < 0)
+		return rc;
+
+	if (!online) {
 		*val = 0;
 		return 0;
-	}
-
-	if (IS_ERR(chan)) {
-		dev_err(chip->dev, "Failed to chan, err = %li", PTR_ERR(chan));
-		return PTR_ERR(chan);
 	}
 
 	return iio_read_channel_processed(chan, val);
