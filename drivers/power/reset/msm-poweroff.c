@@ -17,16 +17,20 @@
 static void __iomem *msm_ps_hold;
 static bool use_scm_poweroff;
 
-static int do_msm_poweroff(struct sys_off_data *data)
+static int msm_drop_ps_hold(struct sys_off_data *data)
 {
-	if (IS_BUILTIN(CONFIG_QCOM_SCM) && use_scm_poweroff &&
-	    data->mode == SYS_OFF_MODE_POWER_OFF)
-		qcom_scm_deassert_ps_hold();
-
 	writel(0, msm_ps_hold);
 	mdelay(10000);
 
 	return NOTIFY_DONE;
+}
+
+static int do_msm_poweroff(struct sys_off_data *data)
+{
+	if (IS_BUILTIN(CONFIG_QCOM_SCM) && use_scm_poweroff)
+		qcom_scm_deassert_ps_hold();
+
+	return msm_drop_ps_hold(data);
 }
 
 static int msm_restart_probe(struct platform_device *pdev)
@@ -45,7 +49,7 @@ static int msm_restart_probe(struct platform_device *pdev)
 		return PTR_ERR(msm_ps_hold);
 
 	devm_register_sys_off_handler(&pdev->dev, SYS_OFF_MODE_RESTART,
-				      128, do_msm_poweroff, NULL);
+				      128, msm_drop_ps_hold, NULL);
 
 	devm_register_sys_off_handler(&pdev->dev, SYS_OFF_MODE_POWER_OFF,
 				      SYS_OFF_PRIO_DEFAULT, do_msm_poweroff,
