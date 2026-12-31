@@ -656,6 +656,12 @@
 	role-switch-default-mode = "peripheral";
 };
 
+&pm8150b_charger {
+	power-supplies = <&pm8150b_typec>;
+	monitored-battery = <&battery>;
+	status = "okay";
+};
+
 /* Type-C：检测插入的是主机还是 OTG 设备 */
 &pm8150b_vbus {
 	status = "okay";
