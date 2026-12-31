@@ -1488,7 +1488,7 @@ ipa_endpoint_status_tag_valid(struct ipa_endpoint *endpoint, const void *data)
 	u32 endpoint_id;
 
 	status_mask = ipa_status_extract(ipa, data, STATUS_MASK);
-	if (!status_mask)
+	if (!(status_mask & IPA_STATUS_MASK_TAG_VALID))
 		return false;	/* No valid tag */
 
 	/* The status contains a valid tag.  We know the packet was sent to
@@ -1536,10 +1536,17 @@ static void ipa_endpoint_status_parse(struct ipa_endpoint *endpoint,
 {
 	u32 buffer_size = endpoint->config.rx.buffer_size;
 	void *data = page_address(page) + NET_SKB_PAD;
-	u32 unused = buffer_size - total_len;
 	struct ipa *ipa = endpoint->ipa;
 	struct device *dev = ipa->dev;
 	u32 resid = total_len;
+	u32 unused;
+
+	if (total_len > buffer_size - NET_SKB_PAD) {
+		dev_err_ratelimited(dev, "oversized RX transfer (%u bytes)\n",
+				    total_len);
+		return;
+	}
+	unused = buffer_size - total_len;
 
 	while (resid) {
 		u32 length;
@@ -1571,6 +1578,13 @@ static void ipa_endpoint_status_parse(struct ipa_endpoint *endpoint,
 		len = IPA_STATUS_SIZE + ALIGN(length, align);
 		if (endpoint->config.checksum)
 			len += sizeof(struct rmnet_map_dl_csum_trailer);
+
+		if (len > resid) {
+			dev_err_ratelimited(dev,
+					    "truncated RX packet (%u bytes < %u)\n",
+					    resid, len);
+			break;
+		}
 
 		if (!ipa_endpoint_status_drop(endpoint, data)) {
 			void *data2;
