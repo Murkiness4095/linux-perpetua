@@ -885,7 +885,8 @@ static struct miscdevice qseecom_app_miscdev = {
 static int qcom_qseecom_app_probe(struct platform_device *pdev)
 {
 	struct qcom_tzmem_pool_config cfg = {
-		.initial_size	= SZ_8M,
+		/* Leave an 8 MiB DMA slot for signed app images on SM8150. */
+		.initial_size	= SZ_4M,
 		.policy		= QCOM_TZMEM_POLICY_ON_DEMAND,
 		.increment	= SZ_128K,
 		.max_size	= SZ_8M,
