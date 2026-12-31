@@ -15,7 +15,9 @@
 #include <linux/kernel.h>
 #include <linux/minmax.h>
 #include <linux/module.h>
+#include <linux/notifier.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
 #include <linux/pm_wakeirq.h>
 #include <linux/of.h>
 #include <linux/power_supply.h>
@@ -422,6 +424,8 @@ struct smb_match_data;
  * @wakeup_enabled:	If the cable IRQ will cause a wakeup
  * @usb_in_i_chan:	USB_IN current measurement channel
  * @usb_in_v_chan:	USB_IN voltage measurement channel
+ * @tcpm_nb:		Notifier for the port's power supply changes
+ * @tcpm_psy:		Power supply reporting the USB Type-C contract
  * @chg_psy:		Charger power supply instance
  */
 struct smb_chip {
@@ -445,6 +449,8 @@ struct smb_chip {
 	struct iio_channel *usb_in_i_chan;
 	struct iio_channel *usb_in_v_chan;
 
+	struct notifier_block tcpm_nb;
+	struct power_supply *tcpm_psy;
 	struct power_supply *chg_psy;
 };
 
@@ -669,39 +675,99 @@ static int smb_set_current_limit(struct smb_chip *chip, unsigned int val)
 			    val_raw);
 }
 
+static bool smb_usb_type_is_pd(int usb_type)
+{
+	return usb_type == POWER_SUPPLY_USB_TYPE_PD ||
+	       usb_type == POWER_SUPPLY_USB_TYPE_PD_PPS ||
+	       usb_type == POWER_SUPPLY_USB_TYPE_PD_SPR_AVS ||
+	       usb_type == POWER_SUPPLY_USB_TYPE_PD_PPS_SPR_AVS;
+}
+
+static int smb_get_pd_usb_type(struct smb_chip *chip)
+{
+	union power_supply_propval prop;
+
+	if (!chip->tcpm_psy ||
+	    power_supply_get_property(chip->tcpm_psy, POWER_SUPPLY_PROP_ONLINE,
+				      &prop) || !prop.intval ||
+	    power_supply_get_property(chip->tcpm_psy, POWER_SUPPLY_PROP_USB_TYPE,
+				      &prop) || !smb_usb_type_is_pd(prop.intval))
+		return POWER_SUPPLY_USB_TYPE_UNKNOWN;
+
+	return prop.intval;
+}
+
+static int smb_apply_input_limit(struct smb_chip *chip, unsigned int current_ua)
+{
+	int ret;
+
+	ret = smb_set_current_limit(chip, current_ua);
+	if (ret || !chip->tcpm_psy)
+		return ret;
+
+	return regmap_update_bits(chip->regmap, chip->base + CMD_ICL_OVERRIDE,
+				  ICL_OVERRIDE_BIT, ICL_OVERRIDE_BIT);
+}
+
 static void smb_status_change_work(struct work_struct *work)
 {
-	unsigned int charger_type, current_ua;
-	int usb_online = 0;
-	int count, rc;
-	struct smb_chip *chip;
+	struct smb_chip *chip = container_of(work, struct smb_chip,
+					     status_change_work.work);
+	union power_supply_propval prop;
+	unsigned int current_ua;
+	int charger_type, usb_online, rc;
 
-	chip = container_of(work, struct smb_chip, status_change_work.work);
-
-	smb_get_prop_usb_online(chip, &usb_online);
-	if (!usb_online)
+	rc = smb_get_prop_usb_online(chip, &usb_online);
+	if (rc)
 		return;
 
-	for (count = 0; count < 3; count++) {
-		dev_dbg(chip->dev, "get charger type retry %d\n", count);
+	if (!usb_online) {
+		if (chip->tcpm_psy) {
+			rc = regmap_update_bits(chip->regmap,
+						chip->base + CMD_ICL_OVERRIDE,
+						ICL_OVERRIDE_BIT, 0);
+			if (rc)
+				dev_err(chip->dev, "could not release input-current override: %d\n",
+					rc);
+		}
+		goto changed;
+	}
+
+	if (smb_get_pd_usb_type(chip) != POWER_SUPPLY_USB_TYPE_UNKNOWN) {
+		/* CURRENT_MAX is an APDO capability, not the active PPS contract. */
+		rc = power_supply_get_property(chip->tcpm_psy,
+					       POWER_SUPPLY_PROP_CURRENT_NOW, &prop);
+		current_ua = rc || prop.intval <= 0 ? SDP_CURRENT_UA :
+			min_t(unsigned int, prop.intval, chip->icl_max_ua);
+		goto apply;
+	}
+
+	if (chip->tcpm_psy) {
+		/* Drop the previous contract's limit before waiting for BC1.2. */
+		rc = smb_apply_input_limit(chip, SDP_CURRENT_UA);
+		if (rc)
+			goto limit_error;
+	}
+
+	for (int count = 0; count < 3; count++) {
 		rc = smb_apsd_get_charger_type(chip, &charger_type);
 		if (rc != -EAGAIN)
 			break;
 		msleep(100);
 	}
-
-	if (rc < 0 && rc != -EAGAIN) {
-		dev_err(chip->dev, "get charger type failed: %d\n", rc);
-		return;
-	}
-
-	if (rc < 0) {
+	if (rc == -EAGAIN) {
 		rc = regmap_update_bits(chip->regmap, chip->base + CMD_APSD,
 					APSD_RERUN_BIT, APSD_RERUN_BIT);
-		schedule_delayed_work(&chip->status_change_work,
-				      msecs_to_jiffies(1000));
-		dev_dbg(chip->dev, "get charger type failed, rerun apsd\n");
-		return;
+		if (rc)
+			dev_err(chip->dev, "could not restart APSD: %d\n", rc);
+		else
+			schedule_delayed_work(&chip->status_change_work,
+					      msecs_to_jiffies(1000));
+		goto changed;
+	}
+	if (rc) {
+		dev_err(chip->dev, "could not read APSD charger type: %d\n", rc);
+		goto changed;
 	}
 
 	switch (charger_type) {
@@ -711,13 +777,17 @@ static void smb_status_change_work(struct work_struct *work)
 	case POWER_SUPPLY_USB_TYPE_DCP:
 		current_ua = DCP_CURRENT_UA;
 		break;
-	case POWER_SUPPLY_USB_TYPE_SDP:
 	default:
 		current_ua = SDP_CURRENT_UA;
 		break;
 	}
 
-	smb_set_current_limit(chip, current_ua);
+apply:
+	rc = smb_apply_input_limit(chip, current_ua);
+limit_error:
+	if (rc)
+		dev_err(chip->dev, "could not apply USB input current limit: %d\n", rc);
+changed:
 	power_supply_changed(chip->chg_psy);
 }
 
@@ -898,6 +968,9 @@ static int smb_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_HEALTH:
 		return smb_get_prop_health(chip, &val->intval);
 	case POWER_SUPPLY_PROP_USB_TYPE:
+		val->intval = smb_get_pd_usb_type(chip);
+		if (val->intval != POWER_SUPPLY_USB_TYPE_UNKNOWN)
+			return 0;
 		return smb_apsd_get_charger_type(chip, &val->intval);
 	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
 		return smb_get_prop_charge_behaviour(chip, &val->intval);
@@ -1135,6 +1208,25 @@ out_put_batt_info:
 	return 0;
 }
 
+static int smb_tcpm_changed(struct notifier_block *nb, unsigned long event,
+			    void *data)
+{
+	struct smb_chip *chip = container_of(nb, struct smb_chip, tcpm_nb);
+
+	if (event != PSY_EVENT_PROP_CHANGED || data != chip->tcpm_psy)
+		return NOTIFY_DONE;
+
+	mod_delayed_work(system_wq, &chip->status_change_work, 0);
+	return NOTIFY_OK;
+}
+
+static void smb_unregister_tcpm_notifier(void *data)
+{
+	struct smb_chip *chip = data;
+
+	power_supply_unreg_notifier(&chip->tcpm_nb);
+}
+
 static const struct power_supply_desc smb_psy_desc = {
 	.name = "pmi8998_charger",
 	.type = POWER_SUPPLY_TYPE_USB,
@@ -1143,6 +1235,10 @@ static const struct power_supply_desc smb_psy_desc = {
 	.usb_types = BIT(POWER_SUPPLY_USB_TYPE_SDP) |
 		     BIT(POWER_SUPPLY_USB_TYPE_CDP) |
 		     BIT(POWER_SUPPLY_USB_TYPE_DCP) |
+		     BIT(POWER_SUPPLY_USB_TYPE_PD) |
+		     BIT(POWER_SUPPLY_USB_TYPE_PD_PPS) |
+		     BIT(POWER_SUPPLY_USB_TYPE_PD_SPR_AVS) |
+		     BIT(POWER_SUPPLY_USB_TYPE_PD_PPS_SPR_AVS) |
 		     BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN),
 	.properties = smb_properties,
 	.num_properties = ARRAY_SIZE(smb_properties),
@@ -1425,6 +1521,14 @@ static int smb_probe(struct platform_device *pdev)
 
 	chip->dev = &pdev->dev;
 	chip->name = pdev->name;
+	if (device_property_present(chip->dev, "power-supplies")) {
+		chip->tcpm_psy = devm_power_supply_get_by_reference(chip->dev,
+								  "power-supplies");
+		if (IS_ERR_OR_NULL(chip->tcpm_psy))
+			return dev_err_probe(chip->dev,
+					     PTR_ERR_OR_ZERO(chip->tcpm_psy) ?: -EPROBE_DEFER,
+					     "could not find the Type-C power supply\n");
+	}
 
 	chip->regmap = dev_get_regmap(pdev->dev.parent, NULL);
 	if (!chip->regmap)
@@ -1549,6 +1653,18 @@ static int smb_probe(struct platform_device *pdev)
 	rc = devm_pm_set_wake_irq(chip->dev, chip->cable_irq);
 	if (rc < 0)
 		return dev_err_probe(chip->dev, rc, "Couldn't set wake irq\n");
+
+	if (chip->tcpm_psy) {
+		chip->tcpm_nb.notifier_call = smb_tcpm_changed;
+		rc = power_supply_reg_notifier(&chip->tcpm_nb);
+		if (rc)
+			return rc;
+
+		rc = devm_add_action_or_reset(chip->dev,
+					      smb_unregister_tcpm_notifier, chip);
+		if (rc)
+			return rc;
+	}
 
 	devm_remove_action(chip->dev, smb_restore_charge_state, chip);
 
