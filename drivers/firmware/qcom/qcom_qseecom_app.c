@@ -4,6 +4,7 @@
  * trusted applications and listener callbacks.
  */
 
+#include <linux/align.h>
 #include <linux/capability.h>
 #include <linux/errno.h>
 #include <linux/elf.h>
@@ -13,10 +14,13 @@
 #include <linux/fs.h>
 #include <linux/jiffies.h>
 #include <linux/kref.h>
+#include <linux/limits.h>
 #include <linux/list.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
+#include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
@@ -29,6 +33,10 @@
 #define QSEECOM_LISTENER_TIMEOUT	(10 * HZ)
 #define QSEECOM_MAX_SEGMENTS	64
 #define QSEECOM_MAX_IMAGE_SIZE	SZ_8M
+#define QSEECOM_WORKSPACE_SIZE	SZ_2M
+#define QSEECOM_CDSP_SIZE	SZ_4M
+#define QSEECOM_VMID_HLOS	0x03
+#define QSEECOM_VMID_CP_CDSP	0x2a
 
 struct qcom_qseecom_listener {
 	struct list_head node;
@@ -55,7 +63,10 @@ struct qcom_qseecom_file {
 	struct mutex app_lock;
 	struct mutex listener_lock;
 	struct qcom_qseecom_listener *listener;
+	void *workspace;
+	phys_addr_t workspace_addr;
 	u32 app_id;
+	bool cepheus;
 };
 
 static struct qcom_tzmem_pool *qseecom_pool;
@@ -66,6 +77,9 @@ static unsigned int qseecom_open_count;
 static bool qseecom_removing;
 static DEFINE_MUTEX(qseecom_listeners_lock);
 static LIST_HEAD(qseecom_listeners);
+static DEFINE_MUTEX(qseecom_cdsp_lock);
+static phys_addr_t qseecom_cdsp_addr;
+static bool qseecom_cdsp_busy;
 
 static void qseecom_listener_free(struct kref *kref)
 {
@@ -292,6 +306,19 @@ static int qseecom_app_open(struct inode *inode, struct file *file)
 	return 0;
 }
 
+static void qseecom_free_workspace(struct qcom_qseecom_file *priv)
+{
+	if (!priv->workspace)
+		return;
+
+	memzero_explicit(priv->workspace, QSEECOM_WORKSPACE_SIZE);
+	qcom_tzmem_free(priv->workspace);
+	priv->workspace = NULL;
+	mutex_lock(&qseecom_cdsp_lock);
+	qseecom_cdsp_busy = false;
+	mutex_unlock(&qseecom_cdsp_lock);
+}
+
 static int qseecom_app_release(struct inode *inode, struct file *file)
 {
 	struct qcom_qseecom_file *priv = file->private_data;
@@ -302,10 +329,10 @@ static int qseecom_app_release(struct inode *inode, struct file *file)
 		return 0;
 
 	mutex_lock(&priv->app_lock);
-	if (priv->app_id) {
-		qcom_scm_qseecom_app_shutdown(priv->app_id);
-		priv->app_id = 0;
-	}
+	if (!priv->app_id || !qcom_scm_qseecom_app_shutdown(priv->app_id))
+		qseecom_free_workspace(priv);
+	else if (priv->workspace)
+		pr_err("qseecom: retaining fingerprint buffers after failed app shutdown\n");
 	mutex_unlock(&priv->app_lock);
 
 	mutex_lock(&priv->listener_lock);
@@ -400,6 +427,8 @@ static long qseecom_ioc_start(struct qcom_qseecom_file *priv, void __user *argp)
 		goto out_unlock;
 	}
 	priv->app_id = app_id;
+	priv->cepheus = !strcmp(start.name, "gfcep") &&
+			of_machine_is_compatible("xiaomi,cepheus");
 	start.app_id = app_id;
 	if (copy_to_user(argp, &start, sizeof(start))) {
 		qcom_scm_qseecom_app_shutdown(priv->app_id);
@@ -428,58 +457,197 @@ static long qseecom_ioc_stop(struct qcom_qseecom_file *priv, void __user *argp)
 		goto out_unlock;
 	}
 	ret = qcom_scm_qseecom_app_shutdown(priv->app_id);
-	if (!ret)
+	if (!ret) {
 		priv->app_id = 0;
+		qseecom_free_workspace(priv);
+	}
 
 out_unlock:
 	mutex_unlock(&priv->app_lock);
 	return ret;
 }
 
-static long qseecom_ioc_send(void __user *argp)
+static int qseecom_prepare_cdsp(void)
 {
-	struct qcom_qseecom_send send;
-	size_t req_aligned, rsp_aligned, total;
-	void *buf, *rsp;
+	const struct qcom_scm_vmperm cdsp = {
+		.vmid = QSEECOM_VMID_CP_CDSP,
+		.perm = QCOM_SCM_PERM_RWX,
+	};
+	struct device_node *fp, *node;
+	struct reserved_mem *mem;
+	u64 owner = BIT_ULL(QSEECOM_VMID_HLOS);
+	int ret = 0;
+
+	mutex_lock(&qseecom_cdsp_lock);
+	if (qseecom_cdsp_busy) {
+		ret = -EBUSY;
+		goto out;
+	}
+	if (!qseecom_cdsp_addr) {
+		fp = of_find_compatible_node(NULL, NULL, "xiaomi,cepheus-goodix-fingerprint");
+		node = fp ? of_parse_phandle(fp, "memory-region", 0) : NULL;
+		of_node_put(fp);
+		mem = node ? of_reserved_mem_lookup(node) : NULL;
+		if (!mem || mem->size < QSEECOM_CDSP_SIZE ||
+		    !IS_ALIGNED(mem->base, PAGE_SIZE) ||
+		    !of_property_read_bool(node, "no-map") ||
+		    !mem->base || mem->base > U32_MAX - (QSEECOM_CDSP_SIZE - 1)) {
+			of_node_put(node);
+			ret = -ENODEV;
+			goto out;
+		}
+		of_node_put(node);
+		ret = qcom_scm_assign_mem(mem->base, QSEECOM_CDSP_SIZE, &owner, &cdsp, 1);
+		if (ret) {
+			ret = ret < 0 ? ret : -EIO;
+			goto out;
+		}
+		qseecom_cdsp_addr = mem->base;
+	}
+	qseecom_cdsp_busy = true;
+out:
+	mutex_unlock(&qseecom_cdsp_lock);
+	return ret;
+}
+
+static int qseecom_prepare_workspace(struct qcom_qseecom_file *priv)
+{
+	phys_addr_t addr;
+	void *workspace;
 	int ret;
 
-	if (copy_from_user(&send, argp, sizeof(send)))
-		return -EFAULT;
-	if (send.reserved || !send.app_id || !send.req_len || !send.rsp_len)
+	if (priv->workspace)
+		return 0;
+
+	workspace = qcom_tzmem_alloc(qseecom_pool, QSEECOM_WORKSPACE_SIZE, GFP_KERNEL);
+	if (!workspace)
+		return -ENOMEM;
+
+	addr = qcom_tzmem_to_phys(workspace);
+	if (!addr || addr > U32_MAX - (QSEECOM_WORKSPACE_SIZE - 1)) {
+		qcom_tzmem_free(workspace);
+		return -EOVERFLOW;
+	}
+
+	ret = qseecom_prepare_cdsp();
+	if (ret) {
+		qcom_tzmem_free(workspace);
+		return ret;
+	}
+	memset(workspace, 0, QSEECOM_WORKSPACE_SIZE);
+	priv->workspace = workspace;
+	priv->workspace_addr = addr;
+	return 0;
+}
+
+static int qseecom_send(struct qcom_qseecom_file *priv,
+			const struct qcom_qseecom_send *send,
+			const struct qcom_qseecom_send_modified *mod)
+{
+	size_t req_aligned, rsp_aligned, total;
+	void *buf, *rsp;
+	int ret, i;
+
+	if (send->reserved || !send->app_id || !send->req_len || !send->rsp_len)
 		return -EINVAL;
-	if (send.req_len > QCOM_QSEECOM_MAX_SEND_BUF ||
-	    send.rsp_len > QCOM_QSEECOM_MAX_SEND_BUF)
+	if (send->req_len > QCOM_QSEECOM_MAX_SEND_BUF ||
+	    send->rsp_len > QCOM_QSEECOM_MAX_SEND_BUF)
 		return -EINVAL;
 
-	req_aligned = ALIGN(send.req_len, 64);
-	rsp_aligned = ALIGN(send.rsp_len, 64);
-	if (req_aligned > QCOM_QSEECOM_MAX_SEND_BUF ||
-	    rsp_aligned > QCOM_QSEECOM_MAX_SEND_BUF - req_aligned)
-		return -EINVAL;
-
+	req_aligned = ALIGN(send->req_len, 64);
+	rsp_aligned = ALIGN(send->rsp_len, 64);
 	total = req_aligned + rsp_aligned;
+	if (mod) {
+		if (!mod->payload_len || mod->payload_len > QSEECOM_WORKSPACE_SIZE ||
+		    mod->patch_offsets[0] == mod->patch_offsets[1] ||
+		    mod->patch_offsets[0] == mod->patch_offsets[2] ||
+		    mod->patch_offsets[1] == mod->patch_offsets[2] ||
+		    send->req_len < sizeof(__le32))
+			return -EINVAL;
+		for (i = 0; i < ARRAY_SIZE(mod->patch_offsets); i++) {
+			if (!IS_ALIGNED(mod->patch_offsets[i], sizeof(__le32)) ||
+			    mod->patch_offsets[i] > send->req_len - sizeof(__le32))
+				return -EINVAL;
+		}
+	}
+	if (total > QCOM_QSEECOM_MAX_SEND_BUF)
+		return -EINVAL;
+
 	buf = qcom_tzmem_alloc(qseecom_pool, total, GFP_KERNEL);
 	if (!buf)
 		return -ENOMEM;
 
 	memset(buf, 0, total);
 	rsp = buf + req_aligned;
-
-	if (copy_from_user(buf, u64_to_user_ptr(send.req_ptr), send.req_len)) {
+	if (copy_from_user(buf, u64_to_user_ptr(send->req_ptr), send->req_len)) {
 		ret = -EFAULT;
 		goto out;
 	}
 
-	ret = qcom_scm_qseecom_app_send_cb(send.app_id, buf, send.req_len,
-					   rsp, send.rsp_len,
+	if (mod) {
+		for (i = 0; i < ARRAY_SIZE(mod->patch_offsets); i++) {
+			const __le32 *slot = buf + mod->patch_offsets[i];
+
+			if (*slot) {
+				ret = -EINVAL;
+				goto out;
+			}
+		}
+		ret = qseecom_prepare_workspace(priv);
+		if (ret)
+			goto out;
+		if (copy_from_user(priv->workspace, u64_to_user_ptr(mod->payload_ptr),
+				   mod->payload_len)) {
+			ret = -EFAULT;
+			goto out;
+		}
+		*(__le32 *)(buf + mod->patch_offsets[0]) = cpu_to_le32(priv->workspace_addr);
+		*(__le32 *)(buf + mod->patch_offsets[1]) = cpu_to_le32(qseecom_cdsp_addr);
+		*(__le32 *)(buf + mod->patch_offsets[2]) = cpu_to_le32(QSEECOM_CDSP_SIZE);
+	}
+
+	ret = qcom_scm_qseecom_app_send_cb(send->app_id, buf, send->req_len,
+					   rsp, send->rsp_len,
 					   qseecom_dispatch_listener, NULL);
-	if (!ret && copy_to_user(u64_to_user_ptr(send.rsp_ptr),
-				 rsp, send.rsp_len))
+	if (ret)
+		goto out;
+	if (copy_to_user(u64_to_user_ptr(send->rsp_ptr), rsp, send->rsp_len) ||
+	    (mod && copy_to_user(u64_to_user_ptr(mod->payload_ptr), priv->workspace,
+				 mod->payload_len)))
 		ret = -EFAULT;
 
 out:
 	memzero_explicit(buf, total);
 	qcom_tzmem_free(buf);
+	return ret;
+}
+
+static long qseecom_ioc_send(void __user *argp)
+{
+	struct qcom_qseecom_send send;
+
+	if (copy_from_user(&send, argp, sizeof(send)))
+		return -EFAULT;
+	return qseecom_send(NULL, &send, NULL);
+}
+
+static long qseecom_ioc_send_modified(struct qcom_qseecom_file *priv,
+				     void __user *argp)
+{
+	struct qcom_qseecom_send_modified mod;
+	int ret;
+
+	if (copy_from_user(&mod, argp, sizeof(mod)))
+		return -EFAULT;
+
+	mutex_lock(&priv->app_lock);
+	if (!priv->app_id || priv->app_id != mod.send.app_id)
+		ret = -EINVAL;
+	else if (!priv->cepheus)
+		ret = -EOPNOTSUPP;
+	else
+		ret = qseecom_send(priv, &mod.send, &mod);
+	mutex_unlock(&priv->app_lock);
 	return ret;
 }
 
@@ -686,6 +854,8 @@ static long qseecom_app_ioctl(struct file *file, unsigned int cmd,
 		return qseecom_ioc_stop(priv, argp);
 	case QCOM_QSEECOM_IOC_SEND:
 		return qseecom_ioc_send(argp);
+	case QCOM_QSEECOM_IOC_SEND_MODIFIED:
+		return qseecom_ioc_send_modified(priv, argp);
 	case QCOM_QSEECOM_IOC_REGISTER_LISTENER:
 		return qseecom_ioc_register_listener(priv, argp);
 	case QCOM_QSEECOM_IOC_LISTENER_WAIT:
@@ -715,10 +885,10 @@ static struct miscdevice qseecom_app_miscdev = {
 static int qcom_qseecom_app_probe(struct platform_device *pdev)
 {
 	struct qcom_tzmem_pool_config cfg = {
-		.initial_size	= SZ_128K,
+		.initial_size	= SZ_8M,
 		.policy		= QCOM_TZMEM_POLICY_ON_DEMAND,
 		.increment	= SZ_128K,
-		.max_size	= SZ_2M,
+		.max_size	= SZ_8M,
 	};
 	int ret;
 

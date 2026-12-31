@@ -30,6 +30,19 @@ struct qcom_qseecom_send {
 	__u64 rsp_ptr;
 };
 
+/*
+ * Send to the Cepheus fingerprint TA started on this fd. The kernel inserts
+ * the workspace address, protected CDSP address and protected buffer size
+ * into three aligned, zero-filled 32-bit slots in its private request copy.
+ * Only payload_len bytes of the workspace are exchanged with userspace.
+ */
+struct qcom_qseecom_send_modified {
+	struct qcom_qseecom_send send;
+	__u64 payload_ptr;
+	__u32 payload_len;
+	__u32 patch_offsets[3];
+};
+
 struct qcom_qseecom_listener_reg {
 	__u32 listener_id;
 	__u32 buf_size;
@@ -66,5 +79,7 @@ struct qcom_qseecom_app_stop {
 	_IOWR(QCOM_QSEECOM_IOC_MAGIC, 6, struct qcom_qseecom_app_start)
 #define QCOM_QSEECOM_IOC_APP_STOP \
 	_IOW(QCOM_QSEECOM_IOC_MAGIC, 7, struct qcom_qseecom_app_stop)
+#define QCOM_QSEECOM_IOC_SEND_MODIFIED \
+	_IOWR(QCOM_QSEECOM_IOC_MAGIC, 9, struct qcom_qseecom_send_modified)
 
 #endif /* _UAPI_LINUX_QCOM_QSEECOM_H */
