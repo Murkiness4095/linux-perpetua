@@ -1185,6 +1185,30 @@ int qcom_scm_io_writel(phys_addr_t addr, unsigned int val)
 }
 EXPORT_SYMBOL_GPL(qcom_scm_io_writel);
 
+bool qcom_scm_ps_hold_available(void)
+{
+	return __qcom_scm_is_call_available(__scm->dev, QCOM_SCM_SVC_PWR,
+					    QCOM_SCM_PWR_DISABLE_PMIC_ARB) &&
+	       __qcom_scm_is_call_available(__scm->dev, QCOM_SCM_SVC_PWR,
+					    QCOM_SCM_PWR_DEASSERT_PS_HOLD);
+}
+EXPORT_SYMBOL_GPL(qcom_scm_ps_hold_available);
+
+void qcom_scm_deassert_ps_hold(void)
+{
+	struct qcom_scm_desc desc = {
+		.svc = QCOM_SCM_SVC_PWR,
+		.cmd = QCOM_SCM_PWR_DISABLE_PMIC_ARB,
+		.arginfo = QCOM_SCM_ARGS(1),
+		.owner = ARM_SMCCC_OWNER_SIP,
+	};
+
+	qcom_scm_call_atomic(__scm->dev, &desc, NULL);
+	desc.cmd = QCOM_SCM_PWR_DEASSERT_PS_HOLD;
+	qcom_scm_call_atomic(__scm->dev, &desc, NULL);
+}
+EXPORT_SYMBOL_GPL(qcom_scm_deassert_ps_hold);
+
 /**
  * qcom_scm_restore_sec_cfg_available() - Check if secure environment
  * supports restore security config interface.
