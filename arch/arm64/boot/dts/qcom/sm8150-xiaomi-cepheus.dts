@@ -656,6 +656,12 @@
 	role-switch-default-mode = "peripheral";
 };
 
+&pm8150b_charger {
+	power-supplies = <&pm8150b_typec>;
+	monitored-battery = <&battery>;
+	status = "okay";
+};
+
 /* Type-C：检测插入的是主机还是 OTG 设备 */
 &pm8150b_vbus {
 	status = "okay";
@@ -1136,6 +1142,15 @@
 		pinctrl-0 = <&power_good_default>;
 		pinctrl-1 = <&idt_int_active &idt_enable_active>;
 		pinctrl-2 = <&idt_int_suspend &idt_enable_suspend>;
+	};
+};
+
+&pm8150b_adc {
+	channel@e {
+		reg = <ADC5_AMUX_THM2>;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		label = "smb1390_therm";
 	};
 };
 
