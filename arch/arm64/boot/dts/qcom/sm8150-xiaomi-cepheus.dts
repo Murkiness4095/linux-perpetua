@@ -1110,8 +1110,22 @@
 };
 
 
+&gpi_dma0 {
+	status = "okay";
+};
+
 &qupv3_id_0 {
 	status = "okay";
+};
+
+&spi1 {
+	status = "okay";
+
+	irled@0 {
+		compatible = "ir-spi-led";
+		reg = <0>;
+		spi-max-frequency = <19200000>;
+	};
 };
 
 &i2c4 {
