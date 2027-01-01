@@ -64,7 +64,8 @@ static int ea8076_fp_on_locked(struct ea8076_fp *fp)
 		return 0;
 
 	fp->active = true;
-	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+	/* The stock EA8076 FOD HBM command set uses high-speed transfers. */
+	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 	mipi_dsi_dcs_write_seq_multi(&seq, 0xf0, 0x5a, 0x5a);
 	mipi_dsi_dcs_write_seq_multi(&seq, 0xb0, 0x03);
 	mipi_dsi_dcs_write_seq_multi(&seq, 0xb7, 0xc9);
