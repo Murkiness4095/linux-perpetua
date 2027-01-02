@@ -11,7 +11,17 @@ struct ea8076_fp {
 	bool opened;
 	bool panel_on;
 	bool active;
+	u8 elvss;
+	bool elvss_valid;
 };
+
+static void ea8076_fp_write_elvss(struct mipi_dsi_multi_context *seq, u8 value)
+{
+	u8 command[] = { 0xb7, value };
+
+	mipi_dsi_dcs_write_seq_multi(seq, 0xb0, 0x07);
+	mipi_dsi_dcs_write_buffer_multi(seq, command, sizeof(command));
+}
 
 static int ea8076_fp_off_locked(struct ea8076_fp *fp)
 {
@@ -28,6 +38,8 @@ static int ea8076_fp_off_locked(struct ea8076_fp *fp)
 		fp->active = false;
 		return 0;
 	}
+	if (!fp->elvss_valid)
+		return -EIO;
 
 	dsi = ctx->dsi;
 	seq = (struct mipi_dsi_multi_context) { .dsi = dsi };
@@ -36,6 +48,14 @@ static int ea8076_fp_off_locked(struct ea8076_fp *fp)
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 	mipi_dsi_dcs_write_seq_multi(&seq, MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20);
 	mipi_dsi_msleep(&seq, 16);
+	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+	mipi_dsi_dcs_write_seq_multi(&seq, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(&seq, 0xb7, 0x01, 0x4b);
+	mipi_dsi_dcs_write_seq_multi(&seq, 0xb0, 0x03);
+	mipi_dsi_dcs_write_seq_multi(&seq, 0xb7, 0x49);
+	ea8076_fp_write_elvss(&seq, fp->elvss);
+	mipi_dsi_dcs_write_seq_multi(&seq, 0xf0, 0xa5, 0xa5);
+	dsi->mode_flags = flags & ~MIPI_DSI_MODE_LPM;
 	brightness[0] = MIPI_DCS_SET_DISPLAY_BRIGHTNESS;
 	brightness[1] = ctx->bl_pending >> 8;
 	brightness[2] = ctx->bl_pending & 0xff;
@@ -57,17 +77,29 @@ static int ea8076_fp_on_locked(struct ea8076_fp *fp)
 	struct mipi_dsi_device *dsi = ctx->dsi;
 	struct mipi_dsi_multi_context seq = { .dsi = dsi };
 	unsigned long flags = dsi->mode_flags;
+	ssize_t ret;
 
 	if (!fp->panel_on || !ctx->bl_pending)
 		return -EHOSTDOWN;
 	if (fp->active)
 		return 0;
 
+	/* B7 at offset 7 contains this panel's ELVSS trim and dimming bit. */
+	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	mipi_dsi_dcs_write_seq_multi(&seq, 0xb0, 0x07);
+	ret = seq.accum_err ?: mipi_dsi_dcs_read(dsi, 0xb7, &fp->elvss, 1);
+	dsi->mode_flags = flags;
+	if (ret != 1)
+		return ret < 0 ? ret : -EIO;
+	fp->elvss_valid = true;
+
 	fp->active = true;
 	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 	mipi_dsi_dcs_write_seq_multi(&seq, 0xf0, 0x5a, 0x5a);
 	mipi_dsi_dcs_write_seq_multi(&seq, 0xb0, 0x03);
 	mipi_dsi_dcs_write_seq_multi(&seq, 0xb7, 0xc9);
+	ea8076_fp_write_elvss(&seq, fp->elvss & 0x7f);
+	mipi_dsi_dcs_write_seq_multi(&seq, 0xb7, 0x01, 0x43);
 	mipi_dsi_dcs_write_seq_multi(&seq, 0xf0, 0xa5, 0xa5);
 	mipi_dsi_dcs_write_seq_multi(&seq, MIPI_DCS_WRITE_CONTROL_DISPLAY, 0xe0);
 	mipi_dsi_msleep(&seq, 16);
