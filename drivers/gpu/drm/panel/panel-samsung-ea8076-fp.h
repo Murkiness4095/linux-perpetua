@@ -12,7 +12,6 @@ struct ea8076_fp {
 	bool panel_on;
 	bool active;
 	u8 elvss;
-	bool elvss_valid;
 };
 
 static void ea8076_fp_write_elvss(struct mipi_dsi_multi_context *seq, u8 value)
@@ -38,8 +37,6 @@ static int ea8076_fp_off_locked(struct ea8076_fp *fp)
 		fp->active = false;
 		return 0;
 	}
-	if (!fp->elvss_valid)
-		return -EIO;
 
 	dsi = ctx->dsi;
 	seq = (struct mipi_dsi_multi_context) { .dsi = dsi };
@@ -91,7 +88,6 @@ static int ea8076_fp_on_locked(struct ea8076_fp *fp)
 	dsi->mode_flags = flags;
 	if (ret != 1)
 		return ret < 0 ? ret : -EIO;
-	fp->elvss_valid = true;
 
 	fp->active = true;
 	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
