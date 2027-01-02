@@ -85,12 +85,21 @@ static int ea8076_fp_on_locked(struct ea8076_fp *fp)
 		return 0;
 
 	/* B7 at offset 7 contains this panel's ELVSS trim and dimming bit. */
-	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	mipi_dsi_dcs_write_seq_multi(&seq, 0xf0, 0x5a, 0x5a);
 	mipi_dsi_dcs_write_seq_multi(&seq, 0xb0, 0x07);
-	ret = seq.accum_err ?: mipi_dsi_dcs_read(dsi, 0xb7, &fp->elvss, 1);
-	dsi->mode_flags = flags;
+	ret = seq.accum_err;
+	if (!ret)
+		ret = mipi_dsi_set_maximum_return_packet_size(dsi, 1);
+	if (!ret)
+		ret = mipi_dsi_dcs_read(dsi, 0xb7, &fp->elvss, 1);
+	seq.accum_err = 0;
+	mipi_dsi_dcs_write_seq_multi(&seq, 0xf0, 0xa5, 0xa5);
+	if (ret < 0)
+		return ret;
 	if (ret != 1)
-		return ret < 0 ? ret : -EIO;
+		return -EIO;
+	if (seq.accum_err)
+		return seq.accum_err;
 	fp->elvss_valid = true;
 
 	fp->active = true;
